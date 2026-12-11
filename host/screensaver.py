@@ -97,13 +97,13 @@ def time() -> int | None:
     return None
 
 
-def _loginctl_lock() -> bool:
+def _loginctl(action: str) -> bool:
     session_id = os.environ.get("XDG_SESSION_ID")
     if not session_id:
         return False
     try:
-        subprocess.run(
-            ["loginctl", "lock-session", session_id],
+        proc = subprocess.run(
+            ["loginctl", action, session_id],
             env=session_env(),
             capture_output=True,
             text=True,
@@ -112,7 +112,11 @@ def _loginctl_lock() -> bool:
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False
-    return True
+    return proc.returncode == 0
+
+
+def _loginctl_lock() -> bool:
+    return _loginctl("lock-session")
 
 
 def lock() -> str:
@@ -124,3 +128,25 @@ def lock() -> str:
         if exc.code == "wayland" or not _loginctl_lock():
             raise
     return "loginctl lock-session"
+
+
+def unlock() -> str:
+    """Unlock the screen and return the method that did it.
+
+    `--deactivate` only asks the screensaver to leave the screen, so the
+    lock state is checked again afterwards. `loginctl unlock-session` is the
+    second attempt. `--exit` is never used: it stops the screensaver daemon,
+    and then the screen cannot be locked again until it is restarted.
+    """
+    if not query().get("active"):
+        return "already-unlocked"
+    try:
+        _run(["--deactivate"])
+    except ScreensaverError as exc:
+        if exc.code == "wayland":
+            raise
+    if not query().get("active"):
+        return "cinnamon-screensaver-command --deactivate"
+    if _loginctl("unlock-session") and not query().get("active"):
+        return "loginctl unlock-session"
+    raise ScreensaverError("the screensaver did not unlock", "screensaver")

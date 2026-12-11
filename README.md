@@ -1,8 +1,8 @@
 # Latch
 
 Latch lets your Android phone check and control your Linux Mint laptop over
-Tailscale. You can read the battery, see if the screen is locked, and lock the
-screen from the phone.
+Tailscale. You can read the battery, see if the screen is locked, lock the
+screen, and unlock it again after the phone confirms it is you.
 
 ## How it fits together
 
@@ -28,8 +28,9 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/screensaver.py`                | Calls `cinnamon-screensaver-command` on D-Bus   |
 | `host/app.py`                        | HTTP API on `127.0.0.1:8765`                    |
 | `host/tailscale/policy.hujson`       | Tag, grant and policy tests                     |
-| `app/`                               | Expo / React Native Android client              |
-| `Latch-1.0.0-release.apk`            | Built release APK, ready to install             |
+| `app/`                               | Expo / React Native Android client             |
+| `app/src/security/deviceAuth.ts`     | Phone screen-lock check (PIN, pattern, biometrics) |
+| `Latch-1.1.0-release.apk`            | Built release APK, ready to install             |
 | `Latch_com.aljayz.latch_.../`        | Source icon, splash and store images            |
 
 ## 1. Set up the host
@@ -78,7 +79,8 @@ and gives the laptop no way to start connections back to your devices.
 
 ## 3. Pair the phone
 
-1. Install `Latch-1.0.0-release.apk` on the phone.
+1. Install `Latch-1.1.0-release.apk` on the phone. Keep a screen lock (PIN,
+   pattern, password or fingerprint) on the phone. Latch asks for it.
 2. Turn Tailscale on for the phone.
 3. Open Latch and enter:
    - Host URL: `https://<host>.<tailnet>.ts.net`
@@ -88,6 +90,14 @@ and gives the laptop no way to start connections back to your devices.
 The dashboard shows the battery ring, charging state, draw in watts, the lock
 state and the session type. **Lock screen** asks for confirmation first.
 
+When the host screen is locked, the button changes to **Unlock screen**. That
+needs two steps: a confirmation dialog, then the Android screen lock prompt
+(PIN, pattern, password, fingerprint or face). If the phone has no screen lock,
+the app tells you to set one first.
+
+Latch also locks itself when it opens and when it comes back from the
+background. Screenshots are blocked, and the recents preview is blank.
+
 ## API
 
 | Method | Path      | Auth   | Returns                                    |
@@ -96,6 +106,7 @@ state and the session type. **Lock screen** asks for confirmation first.
 | GET    | `/status` | bearer | Battery values, screensaver state, time     |
 | GET    | `/time`   | bearer | Seconds the screensaver has been active     |
 | POST   | `/lock`   | bearer | Locks the session; 503 on Wayland or D-Bus  |
+| POST   | `/unlock` | bearer | Unlocks the session; 403 when turned off, 429 when too soon |
 
 ## Tests
 
@@ -142,6 +153,13 @@ Delete it on a network that can reach Maven Central.
 - The token is compared in constant time and lives in a `0600` file on the host.
 - The app accepts `https://` host URLs only and stores both URL and token in the
   Android Keystore.
-- `/lock` is the only action the API exposes. There is no unlock route and no
-  screensaver exit route.
+- `/lock` and `/unlock` are the only actions the API exposes. Unlock needs the
+  same bearer token, is rate limited to one request every 2 seconds, and writes
+  a line to the journal on every attempt.
+- Remote unlock can be turned off on the host with `LATCH_ALLOW_UNLOCK=0` in
+  `~/.config/host-control/env`. `/health` then reports `unlockEnabled: false`.
+- The daemon never calls `cinnamon-screensaver-command --exit`. That stops the
+  screensaver daemon, and then the screen cannot be locked again.
+- Anyone with the token and tailnet access can unlock the screen. Keep the env
+  file at `0600` and unpair the phone if it is lost.
 - The Android build keeps `usesCleartextTraffic` off.

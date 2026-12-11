@@ -31,12 +31,20 @@ class FakeScreen:
         self.locked = True
         return "cinnamon-screensaver-command"
 
+    def unlock(self):
+        if self.fail:
+            raise self.fail
+        if not self.locked:
+            return "already-unlocked"
+        self.locked = False
+        return "cinnamon-screensaver-command --deactivate"
 
-def start(screen, token="s3cret"):
+
+def start(screen, token="s3cret", allow_unlock=None):
     service = app.HostService(token, battery_reader=lambda: {
         "present": True, "battery": "BAT0", "capacity": 87,
         "status": "Discharging", "watts": 15.13,
-    }, screen=screen)
+    }, screen=screen, allow_unlock=allow_unlock)
     server = app.make_server("127.0.0.1", 0, service)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -123,6 +131,82 @@ def test_lock_maps_dbus_failure_to_503():
 
     assert status == 503
     assert body["code"] == "screensaver"
+
+
+def test_unlock_needs_token_and_unlocks():
+    screen = FakeScreen()
+    screen.locked = True
+    server, port = start(screen)
+    try:
+        assert request(port, "POST", "/unlock")[0] == 401
+        status, body = request(port, "POST", "/unlock", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["unlocked"] is True
+    assert screen.locked is False
+
+
+def test_unlock_reports_already_unlocked():
+    server, port = start(FakeScreen())
+    try:
+        status, body = request(port, "POST", "/unlock", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["unlocked"] is False
+    assert body["method"] == "already-unlocked"
+
+
+def test_unlock_can_be_turned_off():
+    screen = FakeScreen()
+    screen.locked = True
+    server, port = start(screen, allow_unlock=False)
+    try:
+        status, body = request(port, "POST", "/unlock", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 403
+    assert body["code"] == "unlock-disabled"
+    assert screen.locked is True
+
+
+def test_unlock_maps_wayland_to_503():
+    screen = FakeScreen(
+        session="wayland",
+        fail=screensaver.ScreensaverError("disabled", "wayland"),
+    )
+    server, port = start(screen)
+    try:
+        status, body = request(port, "POST", "/unlock", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 503
+    assert body["code"] == "wayland"
+
+
+def test_unlock_is_rate_limited(monkeypatch):
+    monkeypatch.setattr(app, "UNLOCK_COOLDOWN", 60.0)
+    screen = FakeScreen()
+    screen.locked = True
+    server, port = start(screen)
+    try:
+        assert request(port, "POST", "/unlock", token="s3cret")[0] == 200
+        status, body = request(port, "POST", "/unlock", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 429
+    assert body["code"] == "rate_limited"
 
 
 def test_unknown_route_is_404():

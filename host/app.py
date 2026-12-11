@@ -14,6 +14,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,7 +22,8 @@ from pathlib import Path
 import screensaver
 from battery import read_battery
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+UNLOCK_COOLDOWN = float(os.environ.get("LATCH_UNLOCK_COOLDOWN", "2"))
 DEFAULT_ENV_FILE = Path.home() / ".config/host-control/env"
 AUTH_SCHEME = "bearer "
 
@@ -53,10 +55,25 @@ def _now() -> str:
 class HostService:
     """Route logic, kept free of socket code so the tests can call it directly."""
 
-    def __init__(self, token: str, battery_reader=read_battery, screen=screensaver) -> None:
+    def __init__(
+        self,
+        token: str,
+        battery_reader=read_battery,
+        screen=screensaver,
+        allow_unlock: bool | None = None,
+    ) -> None:
         self.token = token
         self.battery_reader = battery_reader
         self.screen = screen
+        if allow_unlock is None:
+            allow_unlock = os.environ.get("LATCH_ALLOW_UNLOCK", "1").strip().lower() not in {
+                "0",
+                "false",
+                "no",
+                "off",
+            }
+        self.allow_unlock = allow_unlock
+        self._last_unlock = 0.0
 
     def authorized(self, header: str | None) -> bool:
         if not header or not header.lower().startswith(AUTH_SCHEME):
@@ -79,6 +96,7 @@ class HostService:
             "version": VERSION,
             "sessionType": session,
             "lockSupported": not wayland,
+            "unlockEnabled": self.allow_unlock,
         }
         if wayland:
             body["warning"] = "cinnamon-screensaver is disabled in wayland sessions"
@@ -115,6 +133,33 @@ class HostService:
             return 503, {"error": str(exc), "code": exc.code}
         log.info("screen locked via %s", method)
         return 200, {"locked": True, "method": method, "timestamp": _now()}
+
+    def unlock(self) -> tuple[int, dict]:
+        if not self.allow_unlock:
+            return 403, {
+                "error": "remote unlock is turned off on this host",
+                "code": "unlock-disabled",
+            }
+        if self._session() == "wayland":
+            return 503, {
+                "error": "cinnamon-screensaver is disabled in wayland sessions",
+                "code": "wayland",
+            }
+        now = time.monotonic()
+        if now - self._last_unlock < UNLOCK_COOLDOWN:
+            return 429, {"error": "an unlock was just sent", "code": "rate_limited"}
+        self._last_unlock = now
+        try:
+            method = self.screen.unlock()
+        except screensaver.ScreensaverError as exc:
+            log.warning("remote unlock failed: %s", exc)
+            return 503, {"error": str(exc), "code": exc.code}
+        log.warning("screen unlocked remotely via %s", method)
+        return 200, {
+            "unlocked": method != "already-unlocked",
+            "method": method,
+            "timestamp": _now(),
+        }
 
     def time(self) -> tuple[int, dict]:
         try:
@@ -170,6 +215,10 @@ class LatchHandler(BaseHTTPRequestHandler):
         if path == "/lock":
             if self._require_auth():
                 self._send(*self.service.lock())
+            return
+        if path == "/unlock":
+            if self._require_auth():
+                self._send(*self.service.unlock())
             return
         self._send(404, {"error": "not found", "code": "not_found"})
 

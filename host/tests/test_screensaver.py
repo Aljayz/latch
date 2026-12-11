@@ -56,6 +56,62 @@ def test_run_maps_dbus_failure(monkeypatch):
         raise AssertionError("expected ScreensaverError")
 
 
+def test_unlock_skips_when_already_unlocked(monkeypatch):
+    calls = []
+    monkeypatch.setattr(screensaver, "query", lambda: {"active": False, "raw": "inactive"})
+    monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: calls.append(args) or "")
+
+    assert screensaver.unlock() == "already-unlocked"
+    assert calls == []
+
+
+def test_unlock_uses_deactivate(monkeypatch):
+    state = {"active": True}
+    calls = []
+
+    def fake_run(args, timeout=None):
+        calls.append(args)
+        state["active"] = False
+        return "Screensaver deactivated"
+
+    monkeypatch.setattr(screensaver, "query", lambda: {"active": state["active"], "raw": ""})
+    monkeypatch.setattr(screensaver, "_run", fake_run)
+
+    assert screensaver.unlock() == "cinnamon-screensaver-command --deactivate"
+    assert calls == [["--deactivate"]]
+
+
+def test_unlock_falls_back_to_loginctl(monkeypatch):
+    state = {"active": True}
+    calls = []
+
+    monkeypatch.setattr(screensaver, "query", lambda: {"active": state["active"], "raw": ""})
+    monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: "")
+
+    def fake_loginctl(action):
+        calls.append(action)
+        state["active"] = False
+        return True
+
+    monkeypatch.setattr(screensaver, "_loginctl", fake_loginctl)
+
+    assert screensaver.unlock() == "loginctl unlock-session"
+    assert calls == ["unlock-session"]
+
+
+def test_unlock_fails_when_still_locked(monkeypatch):
+    monkeypatch.setattr(screensaver, "query", lambda: {"active": True, "raw": ""})
+    monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: "")
+    monkeypatch.setattr(screensaver, "_loginctl", lambda action: True)
+
+    try:
+        screensaver.unlock()
+    except screensaver.ScreensaverError as exc:
+        assert exc.code == "screensaver"
+    else:  # pragma: no cover
+        raise AssertionError("expected ScreensaverError")
+
+
 def test_lock_falls_back_to_loginctl(monkeypatch):
     monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
     monkeypatch.setenv("XDG_SESSION_ID", "3")

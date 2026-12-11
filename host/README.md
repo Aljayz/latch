@@ -11,6 +11,7 @@ Tailscale Serve can reach it.
 | GET    | `/status` | bearer | Battery sysfs values, screensaver state    |
 | GET    | `/time`   | bearer | Screensaver active seconds                 |
 | POST   | `/lock`   | bearer | Locks the Cinnamon session                 |
+| POST   | `/unlock` | bearer | Unlocks it; 403 when disabled, 429 when too soon |
 
 ## Install on the Mint laptop
 
@@ -38,7 +39,14 @@ TOKEN=$(grep LATCH_TOKEN ~/.config/host-control/env | cut -d= -f2)
 curl -s http://127.0.0.1:8765/health
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/status
 curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/lock
+curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/unlock
 ```
+
+`/unlock` tries `cinnamon-screensaver-command --deactivate`, then
+`loginctl unlock-session`. It never uses `--exit`, because that stops the
+screensaver daemon and breaks later locks. Set `LATCH_ALLOW_UNLOCK=0` in the
+env file to turn remote unlock off. The daemon allows one unlock every 2
+seconds and logs each attempt.
 
 Autostart with the desktop session (recommended, it inherits the session env):
 

@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { BatteryCharging, Lock, Plug, RefreshCw, Settings } from 'lucide-react-native';
+import { BatteryCharging, Lock, LockOpen, Plug, RefreshCw, Settings } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
@@ -10,13 +10,14 @@ import {
   View,
 } from 'react-native';
 
-import { describeError, fetchStatus, lockHost } from '../api/hostClient';
+import { describeError, fetchStatus, lockHost, unlockHost } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import { BatteryGauge } from '../components/BatteryGauge';
 import { Card } from '../components/Card';
 import { ConnectionPill } from '../components/ConnectionPill';
 import { StatCell } from '../components/StatCell';
 import { useTailnetStatus } from '../network/tailnetStatus';
+import { requireDeviceUnlock } from '../security/deviceAuth';
 import type { HostConfig, HostStatus } from '../types';
 
 const REFRESH_MS = 30_000;
@@ -55,6 +56,7 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [locking, setLocking] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
   const refresh = useCallback(async () => {
@@ -89,6 +91,42 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
       setLocking(false);
     }
   }, [config, refresh]);
+
+  const doUnlock = useCallback(async () => {
+    setUnlocking(true);
+    try {
+      const check = await requireDeviceUnlock('Confirm to unlock the laptop');
+      if (!check.ok) {
+        if (check.message !== 'Cancelled.') {
+          Alert.alert('Not unlocked', check.message);
+        }
+        return;
+      }
+      const result = await unlockHost(config);
+      await refresh();
+      Alert.alert(
+        result.unlocked ? 'Screen unlocked' : 'Screen was already unlocked',
+        result.unlocked
+          ? `${config.label} is unlocked now.`
+          : `${config.label} was not locked.`,
+      );
+    } catch (err) {
+      Alert.alert('Could not unlock', describeError(err));
+    } finally {
+      setUnlocking(false);
+    }
+  }, [config, refresh]);
+
+  const askUnlock = useCallback(() => {
+    Alert.alert(
+      'Unlock the host screen?',
+      `This opens ${config.label} without the Linux password. Your phone asks for its own screen lock first.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Unlock', style: 'destructive', onPress: doUnlock },
+      ],
+    );
+  }, [config.label, doUnlock]);
 
   const askLock = useCallback(() => {
     Alert.alert('Lock the host screen?', `This locks ${config.label} right now.`, [
@@ -201,13 +239,24 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
       </Card>
 
       <View className="mt-6">
-        <ActionButton
-          label="Lock screen"
-          onPress={askLock}
-          loading={locking}
-          disabled={wayland}
-          icon={<Lock size={18} color="#0A0C10" />}
-        />
+        {locked ? (
+          <ActionButton
+            label="Unlock screen"
+            onPress={askUnlock}
+            loading={unlocking}
+            disabled={wayland}
+            variant="ghost"
+            icon={<LockOpen size={18} color="#F2F5F9" />}
+          />
+        ) : (
+          <ActionButton
+            label="Lock screen"
+            onPress={askLock}
+            loading={locking}
+            disabled={wayland}
+            icon={<Lock size={18} color="#0A0C10" />}
+          />
+        )}
       </View>
 
       <View className="mt-4 flex-row items-center justify-between">

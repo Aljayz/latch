@@ -4,6 +4,8 @@ export type LatchErrorCode =
   | 'unauthorized'
   | 'wayland'
   | 'screensaver'
+  | 'unlock-disabled'
+  | 'rate-limited'
   | 'timeout'
   | 'network'
   | 'invalid-config'
@@ -72,6 +74,16 @@ async function request<T>(
   if (response.status === 401) {
     throw new LatchError('unauthorized', 'The host rejected this token.', 401);
   }
+  if (response.status === 403) {
+    throw new LatchError(
+      'unlock-disabled',
+      String(body.error ?? 'Remote unlock is turned off on this host.'),
+      403,
+    );
+  }
+  if (response.status === 429) {
+    throw new LatchError('rate-limited', 'An unlock was just sent. Wait a moment.', 429);
+  }
   if (response.status === 503) {
     const code = body.code === 'wayland' ? 'wayland' : 'screensaver';
     throw new LatchError(
@@ -102,6 +114,13 @@ export function lockHost(config: HostConfig): Promise<{ locked: boolean; method:
   return request<{ locked: boolean; method: string }>(config, '/lock', { method: 'POST' });
 }
 
+export function unlockHost(config: HostConfig): Promise<{
+  unlocked: boolean;
+  method: string;
+}> {
+  return request<{ unlocked: boolean; method: string }>(config, '/unlock', { method: 'POST' });
+}
+
 export function describeError(error: unknown): string {
   if (error instanceof LatchError) {
     switch (error.code) {
@@ -111,6 +130,10 @@ export function describeError(error: unknown): string {
         return 'This host runs a Wayland session. Cinnamon screen lock needs an X11 session.';
       case 'screensaver':
         return 'The screensaver did not answer. Check that the Cinnamon desktop session is running.';
+      case 'unlock-disabled':
+        return 'Remote unlock is turned off on this host. Set LATCH_ALLOW_UNLOCK=1 in its env file and restart latchd.';
+      case 'rate-limited':
+        return 'An unlock was just sent. Wait a moment and try again.';
       default:
         return error.message;
     }

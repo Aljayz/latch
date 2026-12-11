@@ -1,10 +1,13 @@
 import './global.css';
 
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
+import * as ScreenCapture from 'expo-screen-capture';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Platform, Text, View } from 'react-native';
+import type { AppStateStatus } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
+import { LockGate } from './src/components/LockGate';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { loadHostConfig } from './src/storage/credentials';
@@ -12,10 +15,17 @@ import type { HostConfig } from './src/types';
 
 type Route = 'dashboard' | 'settings';
 
+/** Ignore an AppState flip right after a prompt finishes, so the gate cannot loop. */
+const AUTH_GRACE_MS = 1500;
+
 export default function App() {
   const [config, setConfig] = useState<HostConfig | null>(null);
   const [route, setRoute] = useState<Route>('settings');
   const [ready, setReady] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
+
+  const appState = useRef<AppStateStatus>(AppState.currentState);
+  const unlockedAt = useRef(0);
 
   useEffect(() => {
     loadHostConfig()
@@ -25,6 +35,36 @@ export default function App() {
       })
       .catch(() => setRoute('settings'))
       .finally(() => setReady(true));
+  }, []);
+
+  // Block screenshots and hide the app in the Android recents preview.
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    ScreenCapture.preventScreenCaptureAsync().catch(() => undefined);
+    return () => {
+      ScreenCapture.allowScreenCaptureAsync().catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      const previous = appState.current;
+      appState.current = next;
+      if (next === 'background') {
+        setUnlocked(false);
+        return;
+      }
+      if (
+        previous === 'background' &&
+        next === 'active' &&
+        Date.now() - unlockedAt.current > AUTH_GRACE_MS
+      ) {
+        setUnlocked(false);
+      }
+    });
+    return () => subscription.remove();
   }, []);
 
   const paired = Boolean(config);
@@ -38,6 +78,16 @@ export default function App() {
             <ActivityIndicator color="#59E0B0" />
             <Text className="mt-3 text-xs uppercase tracking-[3px] text-fog-500">Latch</Text>
           </View>
+        ) : !unlocked ? (
+          <SafeAreaView className="flex-1" edges={['top', 'bottom']}>
+            <LockGate
+              label={config?.label}
+              onUnlocked={() => {
+                unlockedAt.current = Date.now();
+                setUnlocked(true);
+              }}
+            />
+          </SafeAreaView>
         ) : route === 'dashboard' && config ? (
           <SafeAreaView className="flex-1" edges={['top', 'left', 'right']}>
             <DashboardScreen config={config} onOpenSettings={() => setRoute('settings')} />
