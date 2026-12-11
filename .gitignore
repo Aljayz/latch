@@ -1,0 +1,29 @@
+# Node / Expo
+node_modules/
+.expo/
+dist/
+app/.expo/
+app/dist/
+
+# Generated native project (recreate with `npx expo prebuild --platform android`)
+app/android/
+
+# Build output
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Python host daemon
+host/.venv/
+__pycache__/
+.pytest_cache/
+host/.env
+host/env
+
+# Source asset exports (design files, not needed to build)
+Latch_com.aljayz.latch_1796996756749/
+
+# Editor / OS
+.DS_Store
+*.swp

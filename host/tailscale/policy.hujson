@@ -1,0 +1,26 @@
+{
+  // Replace the tailnet name only if you renamed it. Grants are deny-by-default
+  // and additive: the Mint host can be reached on tcp:443 by members, and the
+  // tagged host gets no rule that lets it open connections to the phone.
+  "tagOwners": {
+    "tag:mint-host": ["autogroup:admin"],
+  },
+  "grants": [
+    {
+      "src": ["autogroup:member"],
+      "dst": ["tag:mint-host"],
+      "ip": ["tcp:443"],
+    },
+  ],
+  "ssh": [],
+  "tests": [
+    {
+      "src": "autogroup:member",
+      "accept": ["tag:mint-host:443"],
+    },
+    {
+      "src": "tag:mint-host",
+      "deny": ["autogroup:member:443", "autogroup:member:22"],
+    },
+  ],
+}

@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Latch",
+    "slug": "latch",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "latch",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "android": {
+      "package": "com.aljayz.latch",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/ic_launcher_foreground.png",
+        "backgroundImage": "./assets/ic_launcher_background.png"
+      }
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#0A0C10"
+        }
+      ],
+      "expo-font"
+    ]
+  }
+}

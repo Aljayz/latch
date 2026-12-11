@@ -1,0 +1,119 @@
+import type { Health, HostConfig, HostStatus } from '../types';
+
+export type LatchErrorCode =
+  | 'unauthorized'
+  | 'wayland'
+  | 'screensaver'
+  | 'timeout'
+  | 'network'
+  | 'invalid-config'
+  | 'server';
+
+export class LatchError extends Error {
+  code: LatchErrorCode;
+  status?: number;
+
+  constructor(code: LatchErrorCode, message: string, status?: number) {
+    super(message);
+    this.name = 'LatchError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+const DEFAULT_TIMEOUT_MS = 6000;
+
+type RequestOptions = {
+  method?: 'GET' | 'POST';
+  auth?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+};
+
+async function request<T>(
+  config: HostConfig,
+  path: string,
+  { method = 'GET', auth = true, timeoutMs = DEFAULT_TIMEOUT_MS, signal }: RequestOptions = {},
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${config.baseUrl}${path}`, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...(auth ? { Authorization: `Bearer ${config.token}` } : {}),
+      },
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') {
+      throw new LatchError('timeout', 'The host did not answer in time.');
+    }
+    throw new LatchError(
+      'network',
+      'Cannot reach the host. Is Tailscale connected to your tailnet?',
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+
+  if (response.status === 401) {
+    throw new LatchError('unauthorized', 'The host rejected this token.', 401);
+  }
+  if (response.status === 503) {
+    const code = body.code === 'wayland' ? 'wayland' : 'screensaver';
+    throw new LatchError(
+      code,
+      String(body.error ?? 'The desktop session refused the request.'),
+      503,
+    );
+  }
+  if (!response.ok) {
+    throw new LatchError(
+      'server',
+      String(body.error ?? `Host returned HTTP ${response.status}.`),
+      response.status,
+    );
+  }
+  return body as T;
+}
+
+export function fetchHealth(config: HostConfig, timeoutMs = 4000): Promise<Health> {
+  return request<Health>(config, '/health', { auth: false, timeoutMs });
+}
+
+export function fetchStatus(config: HostConfig): Promise<HostStatus> {
+  return request<HostStatus>(config, '/status');
+}
+
+export function lockHost(config: HostConfig): Promise<{ locked: boolean; method: string }> {
+  return request<{ locked: boolean; method: string }>(config, '/lock', { method: 'POST' });
+}
+
+export function describeError(error: unknown): string {
+  if (error instanceof LatchError) {
+    switch (error.code) {
+      case 'unauthorized':
+        return 'Token rejected. Open settings and paste a valid token.';
+      case 'wayland':
+        return 'This host runs a Wayland session. Cinnamon screen lock needs an X11 session.';
+      case 'screensaver':
+        return 'The screensaver did not answer. Check that the Cinnamon desktop session is running.';
+      default:
+        return error.message;
+    }
+  }
+  return error instanceof Error ? error.message : 'Something went wrong.';
+}

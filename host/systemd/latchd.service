@@ -1,0 +1,23 @@
+[Unit]
+Description=Latch host control daemon
+Documentation=file://%h/.local/share/latchd/README.md
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/host-control/env
+# The session bus and display of the desktop user. %t is the user runtime dir.
+Environment=XDG_SESSION_TYPE=x11
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+Environment=DISPLAY=:0
+Environment=LATCH_ENV_FILE=%h/.config/host-control/env
+WorkingDirectory=%h/.local/share/latchd
+ExecStart=/usr/bin/python3 %h/.local/share/latchd/app.py --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

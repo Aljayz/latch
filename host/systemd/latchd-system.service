@@ -1,0 +1,22 @@
+[Unit]
+Description=Latch host control daemon (system unit)
+After=network-online.target
+
+[Service]
+Type=simple
+# User, and the session bus of that user's desktop (replace aljayz if needed).
+User=aljayz
+EnvironmentFile=/home/aljayz/.config/host-control/env
+Environment=XDG_SESSION_TYPE=x11
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=DISPLAY=:0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=LATCH_ENV_FILE=/home/aljayz/.config/host-control/env
+WorkingDirectory=/home/aljayz/.local/share/latchd
+ExecStart=/usr/bin/python3 /home/aljayz/.local/share/latchd/app.py --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

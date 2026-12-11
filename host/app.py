@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Latch host control daemon.
+
+Binds to 127.0.0.1 only. Tailscale Serve terminates TLS and proxies to it.
+Every route except /health needs a bearer token from the env file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import logging
+import os
+import signal
+import sys
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import screensaver
+from battery import read_battery
+
+VERSION = "1.0.0"
+DEFAULT_ENV_FILE = Path.home() / ".config/host-control/env"
+AUTH_SCHEME = "bearer "
+
+log = logging.getLogger("latchd")
+
+
+def load_token(env_file: Path) -> str:
+    """Read LATCH_TOKEN from the environment, else from a KEY=VALUE file."""
+    token = os.environ.get("LATCH_TOKEN", "").strip()
+    if token:
+        return token
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() == "LATCH_TOKEN":
+                token = value.strip().strip("'\"")
+                if token:
+                    return token
+    raise SystemExit(f"LATCH_TOKEN is not set (checked the environment and {env_file})")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class HostService:
+    """Route logic, kept free of socket code so the tests can call it directly."""
+
+    def __init__(self, token: str, battery_reader=read_battery, screen=screensaver) -> None:
+        self.token = token
+        self.battery_reader = battery_reader
+        self.screen = screen
+
+    def authorized(self, header: str | None) -> bool:
+        if not header or not header.lower().startswith(AUTH_SCHEME):
+            return False
+        supplied = header[len(AUTH_SCHEME) :].strip()
+        return hmac.compare_digest(supplied, self.token)
+
+    def _session(self) -> str:
+        try:
+            return self.screen.session_type()
+        except Exception:  # pragma: no cover - defensive
+            return "unknown"
+
+    def health(self) -> tuple[int, dict]:
+        session = self._session()
+        wayland = session == "wayland"
+        body = {
+            "ok": True,
+            "service": "latchd",
+            "version": VERSION,
+            "sessionType": session,
+            "lockSupported": not wayland,
+        }
+        if wayland:
+            body["warning"] = "cinnamon-screensaver is disabled in wayland sessions"
+        return 200, body
+
+    def status(self) -> tuple[int, dict]:
+        session = self._session()
+        screen: dict = {"sessionType": session, "supported": session != "wayland"}
+        if screen["supported"]:
+            try:
+                screen.update(self.screen.query())
+            except screensaver.ScreensaverError as exc:
+                screen.update({"error": str(exc), "code": exc.code})
+                log.warning("screensaver query failed: %s", exc)
+            try:
+                screen["secondsActive"] = self.screen.time()
+            except screensaver.ScreensaverError:
+                screen["secondsActive"] = None
+        return 200, {
+            "battery": self.battery_reader(),
+            "screen": screen,
+            "timestamp": _now(),
+        }
+
+    def lock(self) -> tuple[int, dict]:
+        if self._session() == "wayland":
+            return 503, {
+                "error": "cinnamon-screensaver is disabled in wayland sessions",
+                "code": "wayland",
+            }
+        try:
+            method = self.screen.lock()
+        except screensaver.ScreensaverError as exc:
+            return 503, {"error": str(exc), "code": exc.code}
+        log.info("screen locked via %s", method)
+        return 200, {"locked": True, "method": method, "timestamp": _now()}
+
+    def time(self) -> tuple[int, dict]:
+        try:
+            return 200, {"seconds": self.screen.time()}
+        except screensaver.ScreensaverError as exc:
+            return 503, {"error": str(exc), "code": exc.code}
+
+
+class LatchHandler(BaseHTTPRequestHandler):
+    service: HostService
+    server_version = f"latchd/{VERSION}"
+    sys_version = ""
+
+    def log_message(self, fmt: str, *args) -> None:
+        log.info("%s - %s", self.address_string(), fmt % args)
+
+    def _send(self, status: int, body: dict) -> None:
+        payload = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _require_auth(self) -> bool:
+        if self.service.authorized(self.headers.get("Authorization")):
+            return True
+        self._send(401, {"error": "invalid or missing bearer token", "code": "unauthorized"})
+        return False
+
+    def do_GET(self) -> None:
+        path = self.path.split("?")[0]
+        if path == "/health":
+            self._send(*self.service.health())
+            return
+        if path == "/status":
+            if self._require_auth():
+                self._send(*self.service.status())
+            return
+        if path == "/time":
+            if self._require_auth():
+                self._send(*self.service.time())
+            return
+        self._send(404, {"error": "not found", "code": "not_found"})
+
+    def do_POST(self) -> None:
+        path = self.path.split("?")[0]
+        # Drain the body so the connection stays usable.
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        if path == "/lock":
+            if self._require_auth():
+                self._send(*self.service.lock())
+            return
+        self._send(404, {"error": "not found", "code": "not_found"})
+
+
+def make_server(host: str, port: int, service: HostService) -> ThreadingHTTPServer:
+    handler = type("BoundLatchHandler", (LatchHandler,), {"service": service})
+    return ThreadingHTTPServer((host, port), handler)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Latch host control daemon")
+    parser.add_argument("--host", default=os.environ.get("LATCH_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("LATCH_PORT", "8765")))
+    parser.add_argument(
+        "--env-file",
+        default=os.environ.get("LATCH_ENV_FILE", str(DEFAULT_ENV_FILE)),
+    )
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=os.environ.get("LATCH_LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    token = load_token(Path(args.env_file))
+    service = HostService(token)
+    server = make_server(args.host, args.port, service)
+
+    def stop(signum, _frame):
+        log.info("signal %s, shutting down", signum)
+        # shutdown() must not run on the serving thread.
+        import threading
+
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    log.info("latchd %s listening on http://%s:%d", VERSION, args.host, args.port)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
