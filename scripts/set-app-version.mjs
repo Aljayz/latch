@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Set the app version in app/app.json and keep versionCode in step.
-// Usage: node scripts/set-app-version.mjs 1.2.2
+// Set the app version and channel in app/app.json, and keep versionCode in step.
+// Usage: node scripts/set-app-version.mjs 1.2.2 [--channel beta|stable]
 // The leading "v" is optional, so v1.2.2 also works.
 // versionCode becomes major * 10000 + minor * 100 + patch, so it always grows.
+// The channel is not part of the version: "beta" marks a local build that does
+// not listen for official releases.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,10 +12,28 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const file = join(root, 'app', 'app.json')
 
-const raw = (process.argv[2] ?? '').trim()
-const version = raw.replace(/^v/i, '')
+let raw = ''
+let channel = ''
+const args = process.argv.slice(2)
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i]
+  if (arg === '--channel') {
+    channel = (args[i + 1] ?? '').trim()
+    i += 1
+  } else if (arg.startsWith('--channel=')) {
+    channel = arg.slice('--channel='.length).trim()
+  } else {
+    raw = arg
+  }
+}
+
+const version = raw.trim().replace(/^v/i, '')
 if (!/^\d+\.\d+\.\d+$/.test(version)) {
   console.error(`Error: bad version "${raw}". Write it like 1.2.2.`)
+  process.exit(2)
+}
+if (channel && channel !== 'beta' && channel !== 'stable') {
+  console.error(`Error: bad channel "${channel}". Use beta or stable.`)
   process.exit(2)
 }
 
@@ -27,10 +47,15 @@ const versionCode = major * 10000 + minor * 100 + patch
 const json = JSON.parse(readFileSync(file, 'utf8'))
 const oldVersion = json.expo.version
 const oldCode = json.expo.android?.versionCode
+const oldChannel = json.expo.extra?.channel
 json.expo.version = version
 json.expo.android = { ...json.expo.android, versionCode }
+if (channel) {
+  json.expo.extra = { ...json.expo.extra, channel }
+}
 writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`)
 
 console.log(
-  `app.json: version ${oldVersion} -> ${version}, versionCode ${oldCode} -> ${versionCode}`
+  `app.json: version ${oldVersion} -> ${version}, versionCode ${oldCode} -> ${versionCode}` +
+    (channel ? `, channel ${oldChannel ?? 'none'} -> ${channel}` : '')
 )

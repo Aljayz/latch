@@ -193,7 +193,38 @@ keeps the APK as a run artifact and makes no release.
 
 On a tag the workflow writes the tag version into `app/app.json` before the
 build, the same way the local script does. A manual run uses the version that is
-already in `app.json`. Like the local build, it signs with the debug keystore.
+already in `app.json`.
+
+Both builds sign with the same release key, so the phone takes a new APK as an
+update over the installed app. The key stays out of the repo:
+
+```
+~/.config/latch/release.keystore              the key itself
+~/.config/latch/release.keystore.properties   its passwords, mode 0600
+```
+
+`scripts/build-local-apk.sh` reads that file. For GitHub, add three repository
+secrets: `LATCH_KEYSTORE_BASE64` (`base64 -w0 ~/.config/latch/release.keystore`),
+`LATCH_KEYSTORE_PASSWORD` and `LATCH_KEY_PASSWORD`. The alias is always `latch`.
+`app/plugins/withReleaseSigning.js` writes the signing config into the native
+project during prebuild, so the key never lands in the repo.
+
+## Updates in the app
+
+A stable build looks at the latest official release once a day. Android cannot
+wake the app at midnight, so the check runs the next time you open Latch after
+midnight. When a newer version is there, Latch shows the version, the file size
+and an **Install now** button. It downloads the APK, then Android asks once to
+allow "Install unknown apps" for Latch. **Later** hides the prompt until the next
+day. **Settings → App version** shows the version, a **Beta** pill, and a
+**Check for updates** button.
+
+A beta build (`--channel beta`, which the local script always sets) never asks
+GitHub for a release and has no update button. Install a new beta by hand.
+
+The version in `app.json` stays a plain `1.2.3`. The beta mark is
+`extra.channel`, not part of the version, because the `versionCode` is built
+from the three numbers.
 
 Maven Central and the Gradle Plugin Portal answer 403 on this network. The file
 `~/.gradle/init.d/maven-central-mirror.gradle` points Gradle at public mirrors.

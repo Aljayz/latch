@@ -18,6 +18,7 @@ import { ActionButton } from '../components/ActionButton';
 import { Card } from '../components/Card';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
 import type { HostConfig } from '../types';
+import { APP_VERSION, IS_BETA } from '../update/channel';
 
 const FIELD =
   'mt-2 rounded-2xl border border-ink-700 bg-ink-900 px-4 py-3.5 text-sm text-fog-100';
@@ -27,9 +28,20 @@ type Props = {
   onSaved: (config: HostConfig) => void;
   onCancel?: () => void;
   onUnpaired?: () => void;
+  onCheckForUpdates?: () => void;
+  checkingForUpdates?: boolean;
+  updateNote?: string | null;
 };
 
-export function SettingsScreen({ initial, onSaved, onCancel, onUnpaired }: Props) {
+export function SettingsScreen({
+  initial,
+  onSaved,
+  onCancel,
+  onUnpaired,
+  onCheckForUpdates,
+  checkingForUpdates = false,
+  updateNote,
+}: Props) {
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
   const [token, setToken] = useState(initial?.token ?? '');
   const [label, setLabel] = useState(initial?.label ?? '');
@@ -239,6 +251,40 @@ export function SettingsScreen({ initial, onSaved, onCancel, onUnpaired }: Props
               3. Turn Tailscale on for this phone, then save.
             </Text>
           </View>
+        </Card>
+
+        <Card className="mt-6">
+          <View className="flex-row items-center justify-between">
+            <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">App version</Text>
+            {IS_BETA ? (
+              <View className="rounded-full border border-amber-400 px-2.5 py-0.5">
+                <Text className="text-[10px] uppercase tracking-[2px] text-amber-400">Beta</Text>
+              </View>
+            ) : null}
+          </View>
+          <Text className="mt-3 font-mono text-sm text-fog-100">Latch {APP_VERSION}</Text>
+          <Text className="mt-2 text-sm leading-5 text-fog-400">
+            {IS_BETA
+              ? 'Beta build. It does not listen for official releases. Install a new APK by hand.'
+              : 'Stable build. Latch looks for a newer official release once a day, after midnight.'}
+          </Text>
+          {!IS_BETA && onCheckForUpdates ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={checkingForUpdates}
+              onPress={onCheckForUpdates}
+              className="mt-4 flex-row items-center"
+            >
+              {checkingForUpdates ? (
+                <ActivityIndicator color="#59E0B0" size="small" />
+              ) : (
+                <Text className="text-sm text-mint-400">Check for updates</Text>
+              )}
+            </Pressable>
+          ) : null}
+          {updateNote ? (
+            <Text className="mt-3 text-sm text-fog-400">{updateNote}</Text>
+          ) : null}
         </Card>
 
         {busy || testing ? (

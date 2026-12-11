@@ -30,9 +30,19 @@ jobs:
         working-directory: app
         run: npm ci
 
-      - name: Set the app version from the tag
-        if: github.ref_type == 'tag'
-        run: node scripts/set-app-version.mjs "$GITHUB_REF_NAME"
+      - name: Set the app version and channel
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            version="${{ github.ref_name }}"
+          else
+            version=$(node -p "require('./app/app.json').expo.version")
+          fi
+          node scripts/set-app-version.mjs "$version" --channel stable
+
+      - name: Write the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LATCH_KEYSTORE_BASE64 }}
+        run: printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/latch.keystore"
 
       - name: Generate the native project
         working-directory: app
@@ -42,6 +52,10 @@ jobs:
         working-directory: app/android
         env:
           GRADLE_OPTS: -Xmx4g
+          LATCH_KEYSTORE_FILE: ${{ runner.temp }}/latch.keystore
+          LATCH_KEYSTORE_PASSWORD: ${{ secrets.LATCH_KEYSTORE_PASSWORD }}
+          LATCH_KEY_ALIAS: latch
+          LATCH_KEY_PASSWORD: ${{ secrets.LATCH_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Name the APK after the app version

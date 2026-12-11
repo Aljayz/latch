@@ -48,11 +48,21 @@ export JAVA_HOME=${JAVA_HOME:-$HOME/.local/opt/jdk-17.0.21.1+2}
 
 # The version option also writes the version and versionCode into app/app.json,
 # so the APK inside carries the same version as its file name. Commit app.json.
-if [ -n "$version" ]; then
-  node "$root/scripts/set-app-version.mjs" "$version"
-fi
-
+# A local build is always the beta channel, so it never listens for releases.
+version=${version:-$(node -p "require('./app.json').expo.version")}
+node "$root/scripts/set-app-version.mjs" "$version" --channel beta
 version=$(node -p "require('./app.json').expo.version")
+
+# Sign with the shared Latch key, so the phone accepts a new APK as an update.
+keystore_props=${LATCH_KEYSTORE_PROPERTIES:-$HOME/.config/latch/release.keystore.properties}
+if [ ! -f "$keystore_props" ]; then
+  printf 'Error: no signing key. Expected %s.\n' "$keystore_props" >&2
+  exit 2
+fi
+set -a
+# shellcheck disable=SC1090
+. "$keystore_props"
+set +a
 
 npx expo prebuild --platform android --no-install
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties

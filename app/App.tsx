@@ -8,10 +8,14 @@ import type { AppStateStatus } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { LockGate } from './src/components/LockGate';
+import { UpdatePrompt } from './src/components/UpdatePrompt';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { loadHostConfig } from './src/storage/credentials';
 import type { HostConfig } from './src/types';
+import { PACKAGE_NAME } from './src/update/channel';
+import { downloadAndInstall, openInstallSettings } from './src/update/updater';
+import { useUpdateCheck } from './src/update/useUpdateCheck';
 
 type Route = 'dashboard' | 'settings';
 
@@ -26,6 +30,9 @@ export default function App() {
 
   const appState = useRef<AppStateStatus>(AppState.currentState);
   const unlockedAt = useRef(0);
+
+  // One look at GitHub a day, and only once the app is open and unlocked.
+  const update = useUpdateCheck({ enabled: ready && unlocked });
 
   useEffect(() => {
     loadHostConfig()
@@ -104,9 +111,24 @@ export default function App() {
                 setConfig(null);
                 setRoute('settings');
               }}
+              onCheckForUpdates={() => {
+                void update.checkNow();
+              }}
+              checkingForUpdates={update.checking}
+              updateNote={update.message}
             />
           </SafeAreaView>
         )}
+        {update.update ? (
+          <UpdatePrompt
+            update={update.update}
+            onInstall={downloadAndInstall}
+            onLater={update.dismiss}
+            onOpenSettings={() => {
+              void openInstallSettings(PACKAGE_NAME);
+            }}
+          />
+        ) : null}
       </View>
     </SafeAreaProvider>
   );

@@ -16,7 +16,11 @@
         "backgroundColor": "#010620"
       }
     },
+    "extra": {
+      "channel": "beta"
+    },
     "plugins": [
+      "./plugins/withReleaseSigning",
       "expo-secure-store",
       [
         "expo-splash-screen",
