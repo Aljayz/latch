@@ -33,7 +33,9 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/tailscale/policy.hujson`       | Tag, grant and policy tests                     |
 | `app/`                               | Expo / React Native Android client             |
 | `app/src/security/deviceAuth.ts`     | Phone screen-lock check (PIN, pattern, biometrics) |
-| `Latch-1.2.1-release.apk`            | Built release APK, ready to install             |
+| `.github/workflows/release.yml`      | Builds the APK on a tag and adds it to the release |
+| `scripts/build-local-apk.sh`         | Builds a beta APK on this machine               |
+| `Latch-v1.2.1-beta-release.apk`      | Built local APK, ready to install               |
 | `Latch_com.aljayz.latch_.../`        | Source icon, splash and store images            |
 
 ## 1. Set up the host
@@ -93,7 +95,8 @@ and gives the laptop no way to start connections back to your devices.
 
 ## 3. Pair the phone
 
-1. Install `Latch-1.2.1-release.apk` on the phone. Keep a screen lock (PIN,
+1. Install `Latch-v1.2.1-beta-release.apk` (local build) or
+   `Latch-1.2.1-release.apk` (GitHub release) on the phone. Keep a screen lock (PIN,
    pattern, password or fingerprint) on the phone. Latch asks for it.
 2. Turn Tailscale on for the phone.
 3. Open Latch and enter:
@@ -153,18 +156,44 @@ You need JDK 17 and the Android SDK. This machine has them at
 `~/.local/opt/jdk-17.0.21.1+2` and `~/Android/Sdk`.
 
 ```bash
-cd app
-npx expo prebuild --platform android   # only when app.json or plugins change
-cd android
-JAVA_HOME=$HOME/.local/opt/jdk-17.0.21.1+2 \
-ANDROID_HOME=$HOME/Android/Sdk \
-  ./gradlew assembleRelease
+./scripts/build-local-apk.sh -v 1.2.2
+./scripts/build-local-apk.sh --version 1.2.2
 ```
 
-The APK lands in `app/android/app/build/outputs/apk/release/app-release.apk`.
+The `-v` option sets the tag in the file name. Write `1.2.2`, not `v1.2.2`: the
+script adds the `v`. A local build keeps that `-v<version>` tag and the `beta`
+mark in its name, for example `Latch-v1.2.2-beta-release.apk`, so you can tell it
+apart from a release that GitHub Actions built. With no option, the script uses
+the version in `app/app.json`. The raw Gradle output stays in
+`app/android/app/build/outputs/apk/release/app-release.apk`.
+
+The option also writes the version and a new `versionCode` into `app/app.json`
+before the build, so the APK inside carries the same version as its file name.
+`versionCode` becomes `major * 10000 + minor * 100 + patch`: `1.2.2` gives
+`10202`, so it always grows and the phone accepts the update. You do not edit
+`app.json` by hand; just commit it after the build.
+
 The default prebuild signs release builds with the debug keystore, so the file
 installs by sideload but the Play Store will reject it. Make your own keystore
 before you publish.
+
+## Build a GitHub release
+
+Push a tag with the version you want, no edit to `app/app.json` needed:
+
+```bash
+git tag v1.2.1
+git push origin v1.2.1
+```
+
+`.github/workflows/release.yml` installs the app dependencies, builds the APK
+on Ubuntu, and attaches `Latch-1.2.1-release.apk` to the GitHub release for that
+tag. You can also start the workflow by hand from the Actions tab; it then
+keeps the APK as a run artifact and makes no release.
+
+On a tag the workflow writes the tag version into `app/app.json` before the
+build, the same way the local script does. A manual run uses the version that is
+already in `app.json`. Like the local build, it signs with the debug keystore.
 
 Maven Central and the Gradle Plugin Portal answer 403 on this network. The file
 `~/.gradle/init.d/maven-central-mirror.gradle` points Gradle at public mirrors.

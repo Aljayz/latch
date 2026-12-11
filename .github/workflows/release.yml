@@ -1,0 +1,64 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Set the app version from the tag
+        if: github.ref_type == 'tag'
+        run: node scripts/set-app-version.mjs "$GITHUB_REF_NAME"
+
+      - name: Generate the native project
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build the release APK
+        working-directory: app/android
+        env:
+          GRADLE_OPTS: -Xmx4g
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Name the APK after the app version
+        working-directory: app
+        run: |
+          version=$(node -p "require('./app.json').expo.version")
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            "../Latch-${version}-release.apk"
+
+      - name: Keep the APK as a run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: latch-release-apk
+          path: Latch-*-release.apk
+
+      - name: Attach the APK to the GitHub release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Latch-*-release.apk
