@@ -40,11 +40,25 @@ class FakeScreen:
         return "cinnamon-screensaver-command --deactivate"
 
 
-def start(screen, token="s3cret", allow_unlock=None):
+class FakePower:
+    def __init__(self, allowed=True):
+        self.allowed = allowed
+        self.scheduled = []
+
+    def authorize(self, action):
+        return self.allowed
+
+    def schedule(self, action, force=False):
+        self.scheduled.append((action, force))
+        return f"systemctl {'-i ' if force else ''}{action}"
+
+
+def start(screen, token="s3cret", allow_unlock=None, power=None, allow_power=None):
     service = app.HostService(token, battery_reader=lambda: {
         "present": True, "battery": "BAT0", "capacity": 87,
         "status": "Discharging", "watts": 15.13,
-    }, screen=screen, allow_unlock=allow_unlock)
+    }, screen=screen, allow_unlock=allow_unlock, power=power or FakePower(),
+        allow_power=allow_power)
     server = app.make_server("127.0.0.1", 0, service)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -207,6 +221,96 @@ def test_unlock_is_rate_limited(monkeypatch):
 
     assert status == 429
     assert body["code"] == "rate_limited"
+
+
+def test_health_reports_power_switch():
+    server, port = start(FakeScreen())
+    try:
+        status, body = request(port, "GET", "/health")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["powerEnabled"] is True
+
+
+def test_reboot_and_shutdown_need_token_and_schedule(monkeypatch):
+    monkeypatch.setattr(app, "POWER_COOLDOWN", 0.0)
+    power = FakePower()
+    server, port = start(FakeScreen(), power=power)
+    try:
+        assert request(port, "POST", "/reboot")[0] == 401
+        status, body = request(port, "POST", "/reboot", token="s3cret")
+        assert status == 202
+        assert body["scheduled"] is True
+        assert body["action"] == "reboot"
+        status, body = request(port, "POST", "/shutdown", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 202
+    assert body["action"] == "shutdown"
+    assert power.scheduled == [("reboot", False), ("shutdown", False)]
+
+
+def test_power_can_force_past_inhibitors():
+    power = FakePower()
+    server, port = start(FakeScreen(), power=power)
+    try:
+        status, body = request(port, "POST", "/shutdown?force=1", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 202
+    assert body["force"] is True
+    assert power.scheduled == [("shutdown", True)]
+
+
+def test_power_maps_polkit_refusal_to_403():
+    power = FakePower(allowed=False)
+    server, port = start(FakeScreen(), power=power)
+    try:
+        status, body = request(port, "POST", "/shutdown", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 403
+    assert body["code"] == "not-authorized"
+    assert power.scheduled == []
+
+
+def test_power_can_be_turned_off():
+    power = FakePower()
+    server, port = start(FakeScreen(), power=power, allow_power=False)
+    try:
+        status, body = request(port, "POST", "/reboot", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 403
+    assert body["code"] == "power-disabled"
+    assert power.scheduled == []
+
+
+def test_power_is_rate_limited(monkeypatch):
+    monkeypatch.setattr(app, "POWER_COOLDOWN", 60.0)
+    power = FakePower()
+    server, port = start(FakeScreen(), power=power)
+    try:
+        assert request(port, "POST", "/reboot", token="s3cret")[0] == 202
+        status, body = request(port, "POST", "/reboot", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 429
+    assert body["code"] == "rate_limited"
+    assert power.scheduled == [("reboot", False)]
 
 
 def test_unknown_route_is_404():

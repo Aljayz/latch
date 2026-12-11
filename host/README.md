@@ -12,12 +12,14 @@ Tailscale Serve can reach it.
 | GET    | `/time`   | bearer | Screensaver active seconds                 |
 | POST   | `/lock`   | bearer | Locks the Cinnamon session                 |
 | POST   | `/unlock` | bearer | Unlocks it; 403 when disabled, 429 when too soon |
+| POST   | `/reboot` | bearer | Queues `systemctl reboot`; 202 Accepted           |
+| POST   | `/shutdown` | bearer | Queues `systemctl poweroff`; 202 Accepted       |
 
 ## Install on the Mint laptop
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp battery.py screensaver.py app.py ~/.local/share/latchd/
+cp battery.py screensaver.py power.py app.py ~/.local/share/latchd/
 cp env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \
@@ -40,6 +42,8 @@ curl -s http://127.0.0.1:8765/health
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/status
 curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/lock
 curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/unlock
+curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/reboot
+curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/shutdown
 ```
 
 `/unlock` tries `cinnamon-screensaver-command --deactivate`, then
@@ -47,6 +51,34 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/unlock
 screensaver daemon and breaks later locks. Set `LATCH_ALLOW_UNLOCK=0` in the
 env file to turn remote unlock off. The daemon allows one unlock every 2
 seconds and logs each attempt.
+
+`/reboot` and `/shutdown` queue `systemctl reboot` and `systemctl poweroff`
+after a one second delay, so the HTTP 202 leaves the machine before Tailscale
+stops. Add `?force=1` to pass `-i` and ignore inhibitor locks, for example
+while an upgrade holds one. Set `LATCH_ALLOW_POWER=0` to turn both off.
+
+## Allow power actions with polkit
+
+The user service has `NoNewPrivileges=true`, so `sudo` cannot raise its rights.
+Polkit is the way to allow the action, and it works over D-Bus:
+
+```bash
+sudo cp polkit/10-latch-power.rules /etc/polkit-1/rules.d/
+sudo sed -i "s/aljayz/$USER/" /etc/polkit-1/rules.d/10-latch-power.rules
+sudo systemctl restart polkit
+journalctl -u polkit -n 20
+```
+
+Test it as the desktop user without a terminal prompt:
+
+```bash
+pkcheck --action-id org.freedesktop.login1.reboot --process $$
+echo "exit: $?"   # 0 means allowed
+```
+
+Polkit 124 on Linux Mint 22 and Ubuntu 24.04 reads `.rules` files only. Older
+releases read `.pkla` files from `/etc/polkit-1/localauthority/50-local.d/`
+instead.
 
 Autostart with the desktop session (recommended, it inherits the session env):
 

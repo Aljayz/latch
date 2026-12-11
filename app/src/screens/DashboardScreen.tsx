@@ -1,6 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
-import { BatteryCharging, Lock, LockOpen, Plug, RefreshCw, Settings } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  BatteryCharging,
+  Lock,
+  LockOpen,
+  Plug,
+  Power,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+} from 'lucide-react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -10,7 +19,14 @@ import {
   View,
 } from 'react-native';
 
-import { describeError, fetchStatus, lockHost, unlockHost } from '../api/hostClient';
+import {
+  describeError,
+  fetchStatus,
+  lockHost,
+  rebootHost,
+  shutdownHost,
+  unlockHost,
+} from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import { BatteryGauge } from '../components/BatteryGauge';
 import { Card } from '../components/Card';
@@ -21,6 +37,11 @@ import { requireDeviceUnlock } from '../security/deviceAuth';
 import type { HostConfig, HostStatus } from '../types';
 
 const REFRESH_MS = 30_000;
+const REBOOT_GRACE_MS = 90_000;
+const REBOOT_RETRY_MS = 45_000;
+
+type PowerAction = 'reboot' | 'shutdown';
+type PendingPower = { action: PowerAction; at: number };
 
 function formatDuration(seconds: number): string {
   if (seconds < 60) {
@@ -58,6 +79,15 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
   const [locking, setLocking] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [powerBusy, setPowerBusy] = useState<PowerAction | null>(null);
+  const [power, setPower] = useState<PendingPower | null>(null);
+  const powerRef = useRef<PendingPower | null>(null);
+
+  const markPower = useCallback((action: PowerAction) => {
+    const next = { action, at: Date.now() };
+    powerRef.current = next;
+    setPower(next);
+  }, []);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -66,8 +96,16 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
       setStatus(next);
       setError(null);
       setUpdatedAt(new Date());
+      if (powerRef.current?.action === 'reboot') {
+        powerRef.current = null;
+        setPower(null);
+      }
     } catch (err) {
-      setError(describeError(err));
+      const pending = powerRef.current;
+      const inGrace =
+        pending?.action === 'reboot' && Date.now() - pending.at < REBOOT_GRACE_MS;
+      // A shutdown is final, and a reboot is expected to fail for a while.
+      setError(pending && (pending.action === 'shutdown' || inGrace) ? null : describeError(err));
     } finally {
       setRefreshing(false);
     }
@@ -78,6 +116,14 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
     const id = setInterval(refresh, REFRESH_MS);
     return () => clearInterval(id);
   }, [refresh]);
+
+  useEffect(() => {
+    if (power?.action !== 'reboot') {
+      return;
+    }
+    const id = setTimeout(refresh, REBOOT_RETRY_MS);
+    return () => clearTimeout(id);
+  }, [power, refresh]);
 
   const doLock = useCallback(async () => {
     setLocking(true);
@@ -135,6 +181,60 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
     ]);
   }, [config.label, doLock]);
 
+  const runPower = useCallback(
+    async (action: PowerAction) => {
+      setPowerBusy(action);
+      try {
+        const check = await requireDeviceUnlock(
+          action === 'reboot' ? 'Confirm laptop reboot' : 'Confirm laptop shutdown',
+        );
+        if (!check.ok) {
+          if (check.message !== 'Cancelled.') {
+            Alert.alert('Not sent', check.message);
+          }
+          return;
+        }
+        const result =
+          action === 'reboot' ? await rebootHost(config) : await shutdownHost(config);
+        if (!result.scheduled) {
+          throw new Error('The host did not queue the action.');
+        }
+        markPower(action);
+        Alert.alert(
+          action === 'reboot' ? 'Rebooting' : 'Shutting down',
+          action === 'reboot'
+            ? `${config.label} restarts now. It comes back in about a minute.`
+            : `${config.label} is powering off. It stays offline until you turn it on again.`,
+        );
+      } catch (err) {
+        Alert.alert('Could not send the command', describeError(err));
+      } finally {
+        setPowerBusy(null);
+      }
+    },
+    [config, markPower],
+  );
+
+  const askPower = useCallback(
+    (action: PowerAction) => {
+      Alert.alert(
+        action === 'reboot' ? 'Reboot the laptop?' : 'Shut down the laptop?',
+        action === 'reboot'
+          ? `${config.label} restarts. Its Tailscale link drops for about a minute.`
+          : `${config.label} powers off. This app cannot wake it again unless Wake-on-LAN is set up.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: action === 'reboot' ? 'Reboot' : 'Shut down',
+            style: 'destructive',
+            onPress: () => runPower(action),
+          },
+        ],
+      );
+    },
+    [config.label, runPower],
+  );
+
   const battery = status?.battery;
   const screen = status?.screen;
   const present = battery?.present ?? false;
@@ -181,6 +281,21 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">
           <Ionicons name="warning-outline" size={18} color="#F2C14E" />
           <Text className="ml-3 flex-1 text-sm text-fog-300">{error}</Text>
+        </View>
+      ) : null}
+
+      {power ? (
+        <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">
+          <Ionicons
+            name={power.action === 'reboot' ? 'sync-outline' : 'power-outline'}
+            size={18}
+            color="#F2C14E"
+          />
+          <Text className="ml-3 flex-1 text-sm text-fog-300">
+            {power.action === 'reboot'
+              ? `Rebooting ${config.label}. It comes back in about a minute.`
+              : `${config.label} is shutting down. It stays offline until you turn it on.`}
+          </Text>
         </View>
       ) : null}
 
@@ -258,6 +373,35 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
           />
         )}
       </View>
+
+      <Card className="mt-4">
+        <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">Power</Text>
+        <Text className="mt-2 text-xs text-fog-400">
+          Your phone asks for its screen lock again before the host restarts or powers off.
+        </Text>
+        <View className="mt-4 flex-row">
+          <View className="flex-1">
+            <ActionButton
+              label="Reboot"
+              onPress={() => askPower('reboot')}
+              loading={powerBusy === 'reboot'}
+              disabled={powerBusy !== null}
+              variant="ghost"
+              icon={<RotateCcw size={18} color="#F2F5F9" />}
+            />
+          </View>
+          <View className="ml-3 flex-1">
+            <ActionButton
+              label="Shut down"
+              onPress={() => askPower('shutdown')}
+              loading={powerBusy === 'shutdown'}
+              disabled={powerBusy !== null}
+              variant="danger"
+              icon={<Power size={18} color="#F97066" />}
+            />
+          </View>
+        </View>
+      </Card>
 
       <View className="mt-4 flex-row items-center justify-between">
         <Text className="text-xs text-fog-500">Updated {formatTime(updatedAt)}</Text>

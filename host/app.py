@@ -19,11 +19,13 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import power as power_module
 import screensaver
 from battery import read_battery
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 UNLOCK_COOLDOWN = float(os.environ.get("LATCH_UNLOCK_COOLDOWN", "2"))
+POWER_COOLDOWN = float(os.environ.get("LATCH_POWER_COOLDOWN", "5"))
 DEFAULT_ENV_FILE = Path.home() / ".config/host-control/env"
 AUTH_SCHEME = "bearer "
 
@@ -52,6 +54,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _flag(name: str) -> bool:
+    """An allow switch from the environment, on unless it is 0/false/no/off."""
+    value = os.environ.get(name, "1").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
 class HostService:
     """Route logic, kept free of socket code so the tests can call it directly."""
 
@@ -61,19 +69,21 @@ class HostService:
         battery_reader=read_battery,
         screen=screensaver,
         allow_unlock: bool | None = None,
+        power=power_module,
+        allow_power: bool | None = None,
     ) -> None:
         self.token = token
         self.battery_reader = battery_reader
         self.screen = screen
+        self.power = power
         if allow_unlock is None:
-            allow_unlock = os.environ.get("LATCH_ALLOW_UNLOCK", "1").strip().lower() not in {
-                "0",
-                "false",
-                "no",
-                "off",
-            }
+            allow_unlock = _flag("LATCH_ALLOW_UNLOCK")
+        if allow_power is None:
+            allow_power = _flag("LATCH_ALLOW_POWER")
         self.allow_unlock = allow_unlock
+        self.allow_power = allow_power
         self._last_unlock = 0.0
+        self._last_power = 0.0
 
     def authorized(self, header: str | None) -> bool:
         if not header or not header.lower().startswith(AUTH_SCHEME):
@@ -97,6 +107,7 @@ class HostService:
             "sessionType": session,
             "lockSupported": not wayland,
             "unlockEnabled": self.allow_unlock,
+            "powerEnabled": self.allow_power,
         }
         if wayland:
             body["warning"] = "cinnamon-screensaver is disabled in wayland sessions"
@@ -167,6 +178,44 @@ class HostService:
         except screensaver.ScreensaverError as exc:
             return 503, {"error": str(exc), "code": exc.code}
 
+    def _power(self, action: str, force: bool = False) -> tuple[int, dict]:
+        if not self.allow_power:
+            return 403, {
+                "error": "remote power control is turned off on this host",
+                "code": "power-disabled",
+            }
+        now = time.monotonic()
+        if now - self._last_power < POWER_COOLDOWN:
+            return 429, {"error": "a power action was just sent", "code": "rate_limited"}
+        try:
+            allowed = self.power.authorize(action)
+        except Exception:  # pragma: no cover - defensive
+            allowed = None
+        if allowed is False:
+            return 403, {
+                "error": "polkit does not allow this user to " + action,
+                "code": "not-authorized",
+            }
+        self._last_power = now
+        try:
+            method = self.power.schedule(action, force)
+        except power_module.PowerError as exc:
+            return 503, {"error": str(exc), "code": exc.code}
+        log.warning("power action scheduled: %s (force=%s) via %s", action, force, method)
+        return 202, {
+            "scheduled": True,
+            "action": action,
+            "force": force,
+            "method": method,
+            "timestamp": _now(),
+        }
+
+    def reboot(self, force: bool = False) -> tuple[int, dict]:
+        return self._power("reboot", force)
+
+    def shutdown(self, force: bool = False) -> tuple[int, dict]:
+        return self._power("shutdown", force)
+
 
 class LatchHandler(BaseHTTPRequestHandler):
     service: HostService
@@ -207,11 +256,12 @@ class LatchHandler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found", "code": "not_found"})
 
     def do_POST(self) -> None:
-        path = self.path.split("?")[0]
+        path, _, query = self.path.partition("?")
         # Drain the body so the connection stays usable.
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
+        force = "force=1" in query or "force=true" in query
         if path == "/lock":
             if self._require_auth():
                 self._send(*self.service.lock())
@@ -219,6 +269,14 @@ class LatchHandler(BaseHTTPRequestHandler):
         if path == "/unlock":
             if self._require_auth():
                 self._send(*self.service.unlock())
+            return
+        if path == "/reboot":
+            if self._require_auth():
+                self._send(*self.service.reboot(force))
+            return
+        if path == "/shutdown":
+            if self._require_auth():
+                self._send(*self.service.shutdown(force))
             return
         self._send(404, {"error": "not found", "code": "not_found"})
 

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text } from 'react-native';
 
-type Variant = 'primary' | 'ghost';
+type Variant = 'primary' | 'ghost' | 'danger';
 
 type Props = {
   label: string;
@@ -15,11 +15,13 @@ type Props = {
 const CONTAINER: Record<Variant, string> = {
   primary: 'bg-mint-400 border-mint-400',
   ghost: 'bg-ink-900 border-ink-700',
+  danger: 'bg-ink-900 border-[#5A2A2E]',
 };
 
 const LABEL: Record<Variant, string> = {
   primary: 'text-ink-950',
   ghost: 'text-fog-100',
+  danger: 'text-[#F97066]',
 };
 
 export function ActionButton({
@@ -42,7 +44,9 @@ export function ActionButton({
       }`}
     >
       {loading ? (
-        <ActivityIndicator color={variant === 'primary' ? '#0A0C10' : '#F2F5F9'} />
+        <ActivityIndicator
+          color={variant === 'primary' ? '#0A0C10' : variant === 'danger' ? '#F97066' : '#F2F5F9'}
+        />
       ) : (
         <>
           {icon}

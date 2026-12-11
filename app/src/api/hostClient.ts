@@ -5,6 +5,8 @@ export type LatchErrorCode =
   | 'wayland'
   | 'screensaver'
   | 'unlock-disabled'
+  | 'power-disabled'
+  | 'not-authorized'
   | 'rate-limited'
   | 'timeout'
   | 'network'
@@ -75,14 +77,15 @@ async function request<T>(
     throw new LatchError('unauthorized', 'The host rejected this token.', 401);
   }
   if (response.status === 403) {
+    const code = body.code === 'power-disabled' ? 'power-disabled' : body.code === 'not-authorized' ? 'not-authorized' : 'unlock-disabled';
     throw new LatchError(
-      'unlock-disabled',
-      String(body.error ?? 'Remote unlock is turned off on this host.'),
+      code,
+      String(body.error ?? 'The host refused this request.'),
       403,
     );
   }
   if (response.status === 429) {
-    throw new LatchError('rate-limited', 'An unlock was just sent. Wait a moment.', 429);
+    throw new LatchError('rate-limited', 'An action was just sent. Wait a moment.', 429);
   }
   if (response.status === 503) {
     const code = body.code === 'wayland' ? 'wayland' : 'screensaver';
@@ -121,6 +124,22 @@ export function unlockHost(config: HostConfig): Promise<{
   return request<{ unlocked: boolean; method: string }>(config, '/unlock', { method: 'POST' });
 }
 
+export type PowerResult = {
+  scheduled: boolean;
+  action: 'reboot' | 'shutdown';
+  force: boolean;
+  method: string;
+  timestamp: string;
+};
+
+export function rebootHost(config: HostConfig): Promise<PowerResult> {
+  return request<PowerResult>(config, '/reboot', { method: 'POST' });
+}
+
+export function shutdownHost(config: HostConfig): Promise<PowerResult> {
+  return request<PowerResult>(config, '/shutdown', { method: 'POST' });
+}
+
 export function describeError(error: unknown): string {
   if (error instanceof LatchError) {
     switch (error.code) {
@@ -132,8 +151,12 @@ export function describeError(error: unknown): string {
         return 'The screensaver did not answer. Check that the Cinnamon desktop session is running.';
       case 'unlock-disabled':
         return 'Remote unlock is turned off on this host. Set LATCH_ALLOW_UNLOCK=1 in its env file and restart latchd.';
+      case 'power-disabled':
+        return 'Remote reboot and shutdown are turned off on this host. Set LATCH_ALLOW_POWER=1 in its env file and restart latchd.';
+      case 'not-authorized':
+        return 'Linux refused the power command. Install host/polkit/10-latch-power.rules and restart polkit.';
       case 'rate-limited':
-        return 'An unlock was just sent. Wait a moment and try again.';
+        return 'An action was just sent. Wait a moment and try again.';
       default:
         return error.message;
     }

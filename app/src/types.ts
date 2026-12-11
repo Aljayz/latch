@@ -35,5 +35,6 @@ export type Health = {
   sessionType: string;
   lockSupported: boolean;
   unlockEnabled?: boolean;
+  powerEnabled?: boolean;
   warning?: string;
 };

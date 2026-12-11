@@ -2,7 +2,8 @@
 
 Latch lets your Android phone check and control your Linux Mint laptop over
 Tailscale. You can read the battery, see if the screen is locked, lock the
-screen, and unlock it again after the phone confirms it is you.
+screen, unlock it again, and reboot or shut the machine down. Every sensitive
+action needs the phone lock first.
 
 ## How it fits together
 
@@ -26,18 +27,20 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/`                              | Python daemon, systemd units, tailnet policy    |
 | `host/battery.py`                    | Reads `/sys/class/power_supply/BAT*`            |
 | `host/screensaver.py`                | Calls `cinnamon-screensaver-command` on D-Bus   |
+| `host/power.py`                      | Queues `systemctl reboot` and `poweroff`        |
+| `host/polkit/10-latch-power.rules`   | Lets the desktop user run the power actions     |
 | `host/app.py`                        | HTTP API on `127.0.0.1:8765`                    |
 | `host/tailscale/policy.hujson`       | Tag, grant and policy tests                     |
 | `app/`                               | Expo / React Native Android client             |
 | `app/src/security/deviceAuth.ts`     | Phone screen-lock check (PIN, pattern, biometrics) |
-| `Latch-1.1.0-release.apk`            | Built release APK, ready to install             |
+| `Latch-1.2.1-release.apk`            | Built release APK, ready to install             |
 | `Latch_com.aljayz.latch_.../`        | Source icon, splash and store images            |
 
 ## 1. Set up the host
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp host/battery.py host/screensaver.py host/app.py ~/.local/share/latchd/
+cp host/battery.py host/screensaver.py host/power.py host/app.py ~/.local/share/latchd/
 cp host/env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \
@@ -65,6 +68,17 @@ The daemon needs an **X11** Cinnamon session. `cinnamon-screensaver` stops with
 an error in Wayland sessions. See `host/README.md` for the lid-switch settings
 and the local `curl` checks.
 
+Reboot and shutdown run through systemd-logind, so polkit must allow your user.
+Linux Mint 22 and Ubuntu 24.04 read JavaScript rules:
+
+```bash
+sudo cp host/polkit/10-latch-power.rules /etc/polkit-1/rules.d/
+sudo sed -i "s/aljayz/$USER/" /etc/polkit-1/rules.d/10-latch-power.rules
+sudo systemctl restart polkit
+```
+
+The daemon does not use `sudo`, so `NoNewPrivileges=true` stays in the unit.
+
 ## 2. Expose it with Tailscale
 
 ```bash
@@ -79,7 +93,7 @@ and gives the laptop no way to start connections back to your devices.
 
 ## 3. Pair the phone
 
-1. Install `Latch-1.1.0-release.apk` on the phone. Keep a screen lock (PIN,
+1. Install `Latch-1.2.1-release.apk` on the phone. Keep a screen lock (PIN,
    pattern, password or fingerprint) on the phone. Latch asks for it.
 2. Turn Tailscale on for the phone.
 3. Open Latch and enter:
@@ -98,6 +112,11 @@ the app tells you to set one first.
 Latch also locks itself when it opens and when it comes back from the
 background. Screenshots are blocked, and the recents preview is blank.
 
+The **Power** card has **Reboot** and **Shut down**. Both ask for a confirmation,
+then the phone lock. After a reboot, the app shows `Rebooting…` and polls again
+after about 45 seconds. After a shutdown, the app stays in an expected offline
+state and does not show a network error.
+
 ## API
 
 | Method | Path      | Auth   | Returns                                    |
@@ -107,6 +126,10 @@ background. Screenshots are blocked, and the recents preview is blank.
 | GET    | `/time`   | bearer | Seconds the screensaver has been active     |
 | POST   | `/lock`   | bearer | Locks the session; 503 on Wayland or D-Bus  |
 | POST   | `/unlock` | bearer | Unlocks the session; 403 when turned off, 429 when too soon |
+| POST   | `/reboot` | bearer | Queues a reboot; 202 Accepted                |
+| POST   | `/shutdown` | bearer | Queues a power off; 202 Accepted          |
+
+Add `?force=1` to `/reboot` or `/shutdown` to ignore inhibitors.
 
 ## Tests
 
@@ -153,9 +176,14 @@ Delete it on a network that can reach Maven Central.
 - The token is compared in constant time and lives in a `0600` file on the host.
 - The app accepts `https://` host URLs only and stores both URL and token in the
   Android Keystore.
-- `/lock` and `/unlock` are the only actions the API exposes. Unlock needs the
-  same bearer token, is rate limited to one request every 2 seconds, and writes
-  a line to the journal on every attempt.
+- `/lock`, `/unlock`, `/reboot` and `/shutdown` are the only actions the API
+  exposes. Each needs the bearer token and writes a line to the journal.
+  Unlock allows one request every 2 seconds, power actions one every 5.
+- Power actions go through polkit, not `sudo`, so the daemon keeps
+  `NoNewPrivileges=true` and cannot gain root by itself. Remove
+  `/etc/polkit-1/rules.d/10-latch-power.rules` to take the right away again.
+- Remote power control can be turned off with `LATCH_ALLOW_POWER=0` in
+  `~/.config/host-control/env`. `/health` then reports `powerEnabled: false`.
 - Remote unlock can be turned off on the host with `LATCH_ALLOW_UNLOCK=0` in
   `~/.config/host-control/env`. `/health` then reports `unlockEnabled: false`.
 - The daemon never calls `cinnamon-screensaver-command --exit`. That stops the
