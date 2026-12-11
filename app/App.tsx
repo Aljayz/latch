@@ -81,7 +81,6 @@ export default function App() {
         ) : !unlocked ? (
           <SafeAreaView className="flex-1" edges={['top', 'bottom']}>
             <LockGate
-              label={config?.label}
               onUnlocked={() => {
                 unlockedAt.current = Date.now();
                 setUnlocked(true);

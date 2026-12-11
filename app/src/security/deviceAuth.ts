@@ -1,6 +1,8 @@
 import * as LocalAuthentication from 'expo-local-authentication';
 
-export type DeviceAuthResult = { ok: true } | { ok: false; message: string };
+export type DeviceAuthResult =
+  | { ok: true }
+  | { ok: false; message: string; cancelled?: boolean };
 
 /**
  * True when the phone has a screen lock: PIN, pattern, password, fingerprint
@@ -35,7 +37,7 @@ export async function requireDeviceUnlock(reason: string): Promise<DeviceAuthRes
     return { ok: true };
   }
   if (result.error === 'user_cancel' || result.error === 'system_cancel') {
-    return { ok: false, message: 'Cancelled.' };
+    return { ok: false, message: 'Cancelled.', cancelled: true };
   }
   if (result.error === 'lockout') {
     return { ok: false, message: 'Too many tries. Wait a moment and try again.' };
