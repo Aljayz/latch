@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Server } from 'lucide-react-native';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Server, ShieldCheck } from 'lucide-react-native';
 import { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -16,12 +17,21 @@ import {
 import { describeError, fetchStatus } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import { Card } from '../components/Card';
+import { TailnetCard } from '../components/TailnetCard';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
 import type { HostConfig } from '../types';
 import { APP_VERSION, IS_BETA } from '../update/channel';
 
 const FIELD =
   'mt-2 rounded-2xl border border-ink-700 bg-ink-900 px-4 py-3.5 text-sm text-fog-100';
+
+const TAILSCALE_PLAY_STORE =
+  'https://play.google.com/store/apps/details?id=com.tailscale.ipn';
+
+/** The field shows only the host. The https:// part is fixed in front of it. */
+function stripScheme(value: string): string {
+  return value.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/+$/, '');
+}
 
 type Props = {
   initial: HostConfig | null;
@@ -42,7 +52,7 @@ export function SettingsScreen({
   checkingForUpdates = false,
   updateNote,
 }: Props) {
-  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
+  const [host, setHost] = useState(stripScheme(initial?.baseUrl ?? ''));
   const [token, setToken] = useState(initial?.token ?? '');
   const [label, setLabel] = useState(initial?.label ?? '');
   const [showToken, setShowToken] = useState(false);
@@ -56,7 +66,7 @@ export function SettingsScreen({
     setError(null);
     setNotice(null);
     try {
-      const next = await saveHostConfig({ baseUrl, token, label });
+      const next = await saveHostConfig({ baseUrl: `https://${host}`, token, label });
       onSaved(next);
     } catch (err) {
       setError(describeError(err));
@@ -70,7 +80,7 @@ export function SettingsScreen({
     setError(null);
     setNotice(null);
     try {
-      const next = await saveHostConfig({ baseUrl, token, label });
+      const next = await saveHostConfig({ baseUrl: `https://${host}`, token, label });
       const status = await fetchStatus(next);
       const capacity = status.battery.capacity;
       setNotice(
@@ -91,7 +101,7 @@ export function SettingsScreen({
         style: 'destructive',
         onPress: async () => {
           await clearHostConfig();
-          setBaseUrl('');
+          setHost('');
           setToken('');
           setLabel('');
           setNotice(null);
@@ -130,26 +140,57 @@ export function SettingsScreen({
           {initial ? 'Host settings' : 'Pair your Mint host'}
         </Text>
         <Text className="mt-2 text-sm leading-5 text-fog-400">
-          Latch reaches the host only through Tailscale Serve on HTTPS. The token is kept in the
+          Latch reaches the host only through Tailscale on HTTPS. The token is kept in the
           Android Keystore.
         </Text>
 
         <Card className="mt-6">
           <View className="flex-row items-center">
+            <ShieldCheck size={14} color="#8A94A6" />
+            <Text className="ml-2 text-[11px] uppercase tracking-[2px] text-fog-500">
+              Tailscale on this phone
+            </Text>
+          </View>
+          <Text className="mt-2 text-sm leading-5 text-fog-300">
+            Latch needs the Tailscale app to reach your laptop. If it is not on this phone yet,
+            install it and sign in to your tailnet.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() =>
+              Linking.openURL(TAILSCALE_PLAY_STORE).catch(() => undefined)
+            }
+            className="mt-3 flex-row items-center justify-center rounded-2xl border border-ink-700 bg-ink-900 py-3"
+          >
+            <Text className="text-sm font-semibold text-fog-100">Get Tailscale</Text>
+          </Pressable>
+          <Text className="mt-2 text-xs text-fog-500">
+            Already installed? Open the Tailscale app and sign in. Turn it on before you use Latch.
+          </Text>
+        </Card>
+
+        <Card className="mt-4">
+          <View className="flex-row items-center">
             <Server size={14} color="#8A94A6" />
             <Text className="ml-2 text-[11px] uppercase tracking-[2px] text-fog-500">Host URL</Text>
           </View>
-          <TextInput
-            value={baseUrl}
-            onChangeText={setBaseUrl}
-            placeholder="https://mint.tailnet.ts.net"
-            placeholderTextColor="#626C7D"
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            inputMode="url"
-            className={`${FIELD} font-mono`}
-          />
+          <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pl-4">
+            <Text className="py-3.5 font-mono text-sm text-fog-500">https://</Text>
+            <TextInput
+              value={host}
+              onChangeText={(value) => setHost(stripScheme(value))}
+              placeholder="mint.tailnet.ts.net"
+              placeholderTextColor="#626C7D"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              inputMode="url"
+              className="flex-1 py-3.5 font-mono text-sm text-fog-100"
+            />
+          </View>
+          <Text className="mt-2 text-xs text-fog-500">
+            Type the host name only. The https:// part is already there.
+          </Text>
 
           <View className="mt-5 flex-row items-center">
             <KeyRound size={14} color="#8A94A6" />
@@ -230,25 +271,34 @@ export function SettingsScreen({
           </Pressable>
         ) : null}
 
+        <TailnetCard config={initial} />
+
         <Card className="mt-8">
           <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">
             On the Mint laptop
           </Text>
           <View className="mt-3">
             <Text className="text-sm leading-5 text-fog-300">
-              1. Start the daemon on 127.0.0.1:8765 and keep HTTPS Serve running:
+              1. Install Tailscale on the laptop and sign in to your tailnet:
             </Text>
             <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
-              {'tailscale serve --bg --https=443 \\\n  http://127.0.0.1:8765'}
+              https://tailscale.com/download/linux
             </Text>
             <Text className="mt-3 text-sm leading-5 text-fog-300">
-              2. Copy the token from the host env file:
+              2. Start the daemon on 127.0.0.1:8765 and keep HTTPS Serve running.
+              Serve needs root, so use sudo once:
+            </Text>
+            <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
+              {'sudo tailscale serve --bg --https=443 \\\n  http://127.0.0.1:8765'}
+            </Text>
+            <Text className="mt-3 text-sm leading-5 text-fog-300">
+              3. Copy the token from the host env file:
             </Text>
             <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
               ~/.config/host-control/env
             </Text>
             <Text className="mt-3 text-sm leading-5 text-fog-300">
-              3. Turn Tailscale on for this phone, then save.
+              4. Turn Tailscale on for this phone, then save.
             </Text>
           </View>
         </Card>
