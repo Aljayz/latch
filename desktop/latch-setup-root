@@ -1,0 +1,85 @@
+#!/bin/bash
+# Install the Latch system files for one user. Run through pkexec by the
+# desktop app, never by hand, and never with sudo in the app itself.
+#
+# It writes the systemd unit, the LightDM auto-login file and the polkit rule,
+# then starts the service. Running it twice is safe.
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "This helper must run as root." >&2
+  exit 1
+fi
+
+user="${1:-}"
+if [ -z "$user" ]; then
+  echo "Usage: latch-setup-root <user>" >&2
+  exit 2
+fi
+
+home_dir=$(getent passwd "$user" | cut -d: -f6)
+uid=$(id -u "$user")
+group=$(id -gn "$user")
+if [ -z "$home_dir" ] || [ "$home_dir" = "/" ]; then
+  echo "No home directory for $user." >&2
+  exit 3
+fi
+
+here=$(cd "$(dirname "$0")" && pwd)
+host_dir="$here/host"
+if [ ! -d "$host_dir" ]; then
+  host_dir="$here/../host"
+fi
+if [ ! -d "$host_dir" ]; then
+  echo "The Latch files are missing." >&2
+  exit 4
+fi
+
+# An older package ran a Tailscale node of its own. Latch now uses the
+# Tailscale the user installs, so remove that service.
+if [ -f /etc/systemd/system/latch-tsnet.service ]; then
+  systemctl disable --now latch-tsnet.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/latch-tsnet.service
+fi
+
+install -d -m 0755 "$home_dir/.local/state/latchd"
+chown "$user:$group" "$home_dir/.local/state" "$home_dir/.local/state/latchd"
+
+# The service. Every path and the user name come from this machine.
+sed \
+  -e "s|/home/aljayz|$home_dir|g" \
+  -e "s|/run/user/1000|/run/user/$uid|g" \
+  -e "s|^User=.*|User=$user|" \
+  -e "s|^Group=.*|Group=$group|" \
+  "$host_dir/systemd/latchd.service" > /etc/systemd/system/latchd.service
+chmod 0644 /etc/systemd/system/latchd.service
+
+# Auto-login, so the desktop is there after a power on with no typing.
+install -d -m 0755 /etc/lightdm/lightdm.conf.d
+sed \
+  -e "s|^autologin-user=.*|autologin-user=$user|" \
+  "$host_dir/lightdm/50-latch-autologin.conf" \
+  > /etc/lightdm/lightdm.conf.d/50-latch-autologin.conf
+chmod 0644 /etc/lightdm/lightdm.conf.d/50-latch-autologin.conf
+
+# Polkit: the daemon is a system service, so it needs its own permission.
+install -d -m 0755 /etc/polkit-1/rules.d
+sed "s|aljayz|$user|g" "$host_dir/polkit/10-latch-power.rules" \
+  > /etc/polkit-1/rules.d/10-latch-power.rules
+chmod 0644 /etc/polkit-1/rules.d/10-latch-power.rules
+
+systemctl daemon-reload
+systemctl enable latchd.service >/dev/null
+systemctl restart latchd.service
+systemctl restart polkit
+
+# Tailscale Serve needs root, unless the user is set as operator. The window
+# runs as the user, so it asks this helper to do it.
+if command -v tailscale >/dev/null 2>&1; then
+  if ! serve_out=$(tailscale serve --bg --https=443 http://127.0.0.1:8765 2>&1); then
+    echo "Tailscale Serve did not start: $(echo "$serve_out" | tr '\n' ' ')" >&2
+    exit 5
+  fi
+fi
+
+exit 0

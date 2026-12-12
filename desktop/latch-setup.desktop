@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Latch
+GenericName=Latch setup
+Comment=Set up Latch on this laptop and show the phone link
+Exec=latch-setup
+Icon=latch
+Terminal=false
+Categories=Network;
+Keywords=latch;tailscale;remote;
+StartupNotify=true
