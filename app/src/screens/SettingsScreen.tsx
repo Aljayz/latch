@@ -5,7 +5,6 @@ import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -24,9 +23,6 @@ import { APP_VERSION, IS_BETA } from '../update/channel';
 
 const FIELD =
   'mt-2 rounded-2xl border border-ink-700 bg-ink-900 px-4 py-3.5 text-sm text-fog-100';
-
-const TAILSCALE_PLAY_STORE =
-  'https://play.google.com/store/apps/details?id=com.tailscale.ipn';
 
 /** The field shows only the host. The https:// part is fixed in front of it. */
 function stripScheme(value: string): string {
@@ -152,20 +148,11 @@ export function SettingsScreen({
             </Text>
           </View>
           <Text className="mt-2 text-sm leading-5 text-fog-300">
-            Latch needs the Tailscale app to reach your laptop. If it is not on this phone yet,
-            install it and sign in to your tailnet.
+            Latch runs Tailscale inside the app. You do not need the Tailscale app and you do
+            not turn on the VPN. Start the node at the bottom of this screen and sign in once.
           </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() =>
-              Linking.openURL(TAILSCALE_PLAY_STORE).catch(() => undefined)
-            }
-            className="mt-3 flex-row items-center justify-center rounded-2xl border border-ink-700 bg-ink-900 py-3"
-          >
-            <Text className="text-sm font-semibold text-fog-100">Get Tailscale</Text>
-          </Pressable>
           <Text className="mt-2 text-xs text-fog-500">
-            Already installed? Open the Tailscale app and sign in. Turn it on before you use Latch.
+            Keep the Tailscale app off. Only one Tailscale node should run for this phone.
           </Text>
         </Card>
 

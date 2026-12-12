@@ -22,3 +22,18 @@ export type SendOptions = {
   action: TailnetAction;
   token: string;
 };
+
+/** One host call. The node carries it, because the app's own fetch cannot. */
+export type HttpRequestOptions = {
+  method: 'GET' | 'POST';
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  timeoutMs: number;
+};
+
+/** The host reply: its status code and its body text. */
+export type TailnetReply = {
+  status: number;
+  body: string;
+};

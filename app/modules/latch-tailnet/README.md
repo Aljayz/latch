@@ -6,15 +6,20 @@ the phone node and the laptop node in your own tailnet.
 
 ## What the app can do
 
-Five calls, and nothing else:
+Six calls, and nothing else:
 
 | Call | Meaning |
 | --- | --- |
 | `startNode(stateDir, hostname)` | Start the node. The same `stateDir` keeps the same node. |
 | `readAuthURL()` | The Tailscale sign-in link for the first run. |
 | `readStatus()` | `disconnected`, `needs-auth` or `connected`, plus the node address. |
+| `httpRequest(options)` | Send one `GET` or `POST` to an allowlisted laptop path and return the status and body. |
 | `sendCommand(...)` | Send one allowlisted action to the laptop. |
 | `stopNode()` | Stop the node and keep its identity. |
+
+The node is a userspace process inside the app, so the app's own `fetch`
+cannot reach the tailnet: Android knows nothing about the node. Every host call
+must go through `httpRequest`, which uses the node's `HTTPClient()`.
 
 The actions are `lock`, `sleep`, `reboot` and `shutdown`. A shell command can
 never pass through, because the Go layer builds the URL path from a fixed list.
@@ -62,6 +67,11 @@ uses, so the app sandbox allows it. `go/interface_android.go` registers it at
 init on Android only.
 
 ## Request contract
+
+`httpRequest` allows only `GET` and `POST`, only `https`, and only these paths:
+`/health`, `/status`, `/time`, `/lock`, `/unlock`, `/reboot`, `/shutdown`.
+It sends only `Authorization`, `Accept` and `Content-Type`, and it returns the
+host status and body as sent, so the app maps its own error codes.
 
 Every `sendCommand` sends `POST https://<laptop>:<port>/<action>` with:
 

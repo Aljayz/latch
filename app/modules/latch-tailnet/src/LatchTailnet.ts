@@ -1,8 +1,15 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
-import type { SendOptions, TailnetStatus } from './LatchTailnet.types';
+import type { HttpRequestOptions, SendOptions, TailnetReply, TailnetStatus } from './LatchTailnet.types';
 
-export type { SendOptions, TailnetAction, TailnetState, TailnetStatus } from './LatchTailnet.types';
+export type {
+  HttpRequestOptions,
+  SendOptions,
+  TailnetAction,
+  TailnetReply,
+  TailnetState,
+  TailnetStatus,
+} from './LatchTailnet.types';
 
 /** The native surface. Strings and numbers only, like the Go boundary. */
 type NativeTailnet = {
@@ -16,6 +23,13 @@ type NativeTailnet = {
     token: string,
     timestamp: number,
     nonce: string,
+  ): Promise<string>;
+  request(
+    method: string,
+    url: string,
+    headersJson: string,
+    body: string,
+    timeoutMs: number,
   ): Promise<string>;
   stop(): Promise<void>;
 };
@@ -107,6 +121,29 @@ export function makeNonce(): string {
       .padStart(2, '0');
   }
   return out;
+}
+
+/**
+ * Send one HTTPS request to the laptop through the node and return its reply.
+ * The app's own fetch cannot do this: the node is not in the Android system.
+ */
+export async function httpRequest(options: HttpRequestOptions): Promise<TailnetReply> {
+  const raw = await required().request(
+    options.method,
+    options.url,
+    JSON.stringify(options.headers),
+    options.body ?? '',
+    options.timeoutMs,
+  );
+  try {
+    const parsed = JSON.parse(raw) as Partial<TailnetReply>;
+    return {
+      status: typeof parsed.status === 'number' ? parsed.status : 0,
+      body: typeof parsed.body === 'string' ? parsed.body : '',
+    };
+  } catch {
+    throw new Error('The node sent a reply the app cannot read.');
+  }
 }
 
 /**

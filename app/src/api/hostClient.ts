@@ -1,3 +1,4 @@
+import { isTailnetAvailable, readStatus, requestOverTailnet } from '../network/tailnetNode';
 import type { Health, HostConfig, HostStatus } from '../types';
 
 export type LatchErrorCode =
@@ -39,16 +40,6 @@ async function request<T>(
   path: string,
   { method = 'GET', auth = true, timeoutMs = DEFAULT_TIMEOUT_MS, signal }: RequestOptions = {},
 ): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  if (signal) {
-    if (signal.aborted) {
-      controller.abort();
-    } else {
-      signal.addEventListener('abort', () => controller.abort(), { once: true });
-    }
-  }
-
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(auth ? { Authorization: `Bearer ${config.token}` } : {}),
@@ -56,24 +47,61 @@ async function request<T>(
 
   let status: number;
   let text: string;
-  try {
-    const response = await fetch(`${config.baseUrl}${path}`, {
-      method,
-      headers,
-      signal: controller.signal,
-    });
-    status = response.status;
-    text = await response.text();
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') {
-      throw new LatchError('timeout', 'The host did not answer in time.');
+
+  if (isTailnetAvailable()) {
+    // The node lives in the app, not in Android, so fetch() cannot reach the
+    // host. Every call goes through the node instead.
+    if (readStatus().state !== 'connected') {
+      throw new LatchError(
+        'network',
+        'The embedded tailnet is not connected. Start it in this screen and wait for Connected.',
+      );
     }
-    throw new LatchError(
-      'network',
-      'Cannot reach the host. Is Tailscale connected to your tailnet?',
-    );
-  } finally {
-    clearTimeout(timer);
+    try {
+      const reply = await requestOverTailnet({
+        method,
+        url: `${config.baseUrl}${path}`,
+        headers,
+        timeoutMs,
+      });
+      status = reply.status;
+      text = reply.body;
+    } catch (error) {
+      const detail = (error as Error)?.message;
+      throw new LatchError(
+        'network',
+        detail ? `The node could not reach the host: ${detail}` : 'The node could not reach the host.',
+      );
+    }
+  } else {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (signal) {
+      if (signal.aborted) {
+        controller.abort();
+      } else {
+        signal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+    }
+    try {
+      const response = await fetch(`${config.baseUrl}${path}`, {
+        method,
+        headers,
+        signal: controller.signal,
+      });
+      status = response.status;
+      text = await response.text();
+    } catch (error) {
+      if ((error as Error)?.name === 'AbortError') {
+        throw new LatchError('timeout', 'The host did not answer in time.');
+      }
+      throw new LatchError(
+        'network',
+        'Cannot reach the host. Is Tailscale connected to your tailnet?',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   let body: Record<string, unknown> = {};

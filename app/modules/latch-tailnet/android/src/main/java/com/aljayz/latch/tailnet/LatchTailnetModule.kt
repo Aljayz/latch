@@ -36,6 +36,10 @@ class LatchTailnetModule : Module() {
       )
     }
 
+    AsyncFunction("request") { method: String, url: String, headersJson: String, body: String, timeoutMs: Int ->
+      Tailnet.request(method, url, headersJson, body, timeoutMs.toLong())
+    }
+
     AsyncFunction("stop") {
       Tailnet.stop()
     }

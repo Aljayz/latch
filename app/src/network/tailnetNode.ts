@@ -42,6 +42,17 @@ export function targetOf(config: HostConfig): { host: string; port: number } {
   return { host: url.hostname, port: Number.isFinite(port) && port > 0 ? port : 443 };
 }
 
+/** Send one host request through the node and return the status and body. */
+export function requestOverTailnet(options: {
+  method: 'GET' | 'POST';
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  timeoutMs: number;
+}): Promise<{ status: number; body: string }> {
+  return Tailnet.httpRequest(options);
+}
+
 /** Send one allowlisted action to the saved laptop over the tailnet. */
 export async function sendAction(config: HostConfig, action: TailnetAction): Promise<string> {
   const target = targetOf(config);
