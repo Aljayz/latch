@@ -42,6 +42,22 @@ class FakeScreen:
         return "cinnamon-screensaver-command --deactivate"
 
 
+class FakeTuning:
+    def capabilities(self):
+        return {
+            "supported": False,
+            "installed": False,
+            "available": False,
+            "reason": "test host",
+        }
+
+    def status(self):
+        return {"available": False}
+
+    def apply(self, action, value):
+        return {"available": False}
+
+
 class FakePower:
     def __init__(self, allowed=True):
         self.allowed = allowed
@@ -59,8 +75,8 @@ def start(screen, token="s3cret", allow_unlock=None, power=None, allow_power=Non
     service = app.HostService(token, battery_reader=lambda: {
         "present": True, "battery": "BAT0", "capacity": 87,
         "status": "Discharging", "watts": 15.13,
-    }, screen=screen, allow_unlock=allow_unlock, power=power or FakePower(),
-        allow_power=allow_power)
+    },         screen=screen, allow_unlock=allow_unlock, power=power or FakePower(),
+        allow_power=allow_power, tuning=FakeTuning())
     server = app.make_server("127.0.0.1", 0, service)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -286,6 +302,7 @@ def test_health_reports_power_switch():
 
     assert status == 200
     assert body["powerEnabled"] is True
+    assert body["boreas"]["supported"] is False
 
 
 def test_reboot_and_shutdown_need_token_and_schedule(monkeypatch):

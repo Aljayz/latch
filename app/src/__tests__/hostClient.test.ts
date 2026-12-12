@@ -1,4 +1,4 @@
-import { fetchStatus, LatchError, lockHost } from '../api/hostClient';
+import { applyTuning, describeError, fetchStatus, LatchError, lockHost } from '../api/hostClient';
 import type { HostConfig } from '../types';
 
 const config: HostConfig = {
@@ -78,6 +78,55 @@ test('maps a screensaver 503 to a screensaver error', async () => {
   );
 
   await expect(lockHost(config)).rejects.toMatchObject({ code: 'screensaver' });
+});
+
+test('POST /tuning sends the action as a JSON body', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(200, { available: true, profile: 'turbo' }),
+  );
+
+  await applyTuning(config, 'mode', 'turbo');
+
+  expect(globalThis.fetch).toHaveBeenCalledWith(
+    'https://mint.tailnet.ts.net/tuning',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ action: 'mode', value: 'turbo' }),
+      headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
+    }),
+  );
+});
+
+test('maps a tuning 503 to the host message, not the screensaver', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(503, {
+      error: 'Boreas is installed but does not answer: boreasd timed out',
+      code: 'tuning',
+    }),
+  );
+
+  const error = await applyTuning(config, 'mode', 'turbo').catch((err: LatchError) => err);
+
+  expect(error).toBeInstanceOf(LatchError);
+  expect((error as LatchError).code).toBe('tuning');
+  expect(describeError(error)).toBe(
+    'Boreas is installed but does not answer: boreasd timed out',
+  );
+  expect(describeError(error)).not.toContain('screensaver');
+});
+
+test('maps an unavailable tuning host to its own error', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(503, {
+      error: 'Boreas is not installed on this host.',
+      code: 'unavailable',
+    }),
+  );
+
+  const error = await applyTuning(config, 'mode', 'turbo').catch((err: LatchError) => err);
+
+  expect((error as LatchError).code).toBe('tuning-unavailable');
+  expect(describeError(error)).toBe('Boreas is not installed on this host.');
 });
 
 test('maps a failed fetch to a network error', async () => {

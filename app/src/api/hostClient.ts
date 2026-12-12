@@ -1,10 +1,12 @@
 import { isTailnetAvailable, readStatus, requestOverTailnet } from '../network/tailnetNode';
-import type { Health, HostConfig, HostStatus } from '../types';
+import type { Health, HostConfig, HostStatus, TuningAction, TuningStatus } from '../types';
 
 export type LatchErrorCode =
   | 'unauthorized'
   | 'wayland'
   | 'screensaver'
+  | 'tuning'
+  | 'tuning-unavailable'
   | 'unlock-disabled'
   | 'power-disabled'
   | 'not-authorized'
@@ -33,17 +35,20 @@ type RequestOptions = {
   auth?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
+  body?: unknown;
 };
 
 async function request<T>(
   config: HostConfig,
   path: string,
-  { method = 'GET', auth = true, timeoutMs = DEFAULT_TIMEOUT_MS, signal }: RequestOptions = {},
+  { method = 'GET', auth = true, timeoutMs = DEFAULT_TIMEOUT_MS, signal, body: jsonBody }: RequestOptions = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(auth ? { Authorization: `Bearer ${config.token}` } : {}),
+    ...(jsonBody === undefined ? {} : { 'Content-Type': 'application/json' }),
   };
+  const payload = jsonBody === undefined ? undefined : JSON.stringify(jsonBody);
 
   let status: number;
   let text: string;
@@ -62,6 +67,7 @@ async function request<T>(
         method,
         url: `${config.baseUrl}${path}`,
         headers,
+        body: payload,
         timeoutMs,
       });
       status = reply.status;
@@ -87,6 +93,7 @@ async function request<T>(
       const response = await fetch(`${config.baseUrl}${path}`, {
         method,
         headers,
+        body: payload,
         signal: controller.signal,
       });
       status = response.status;
@@ -126,12 +133,17 @@ async function request<T>(
     throw new LatchError('rate-limited', 'An action was just sent. Wait a moment.', 429);
   }
   if (status === 503) {
-    const code = body.code === 'wayland' ? 'wayland' : 'screensaver';
-    throw new LatchError(
-      code,
-      String(body.error ?? 'The desktop session refused the request.'),
-      503,
-    );
+    // A 503 is not always the screensaver. Tuning has its own codes, and the
+    // host message says what to fix.
+    const code =
+      body.code === 'wayland'
+        ? 'wayland'
+        : body.code === 'unavailable'
+          ? 'tuning-unavailable'
+          : body.code === 'tuning'
+            ? 'tuning'
+            : 'screensaver';
+    throw new LatchError(code, String(body.error ?? 'The host refused the request.'), 503);
   }
   if (status < 200 || status >= 300) {
     throw new LatchError(
@@ -178,6 +190,22 @@ export function shutdownHost(config: HostConfig): Promise<PowerResult> {
   return request<PowerResult>(config, '/shutdown', { method: 'POST' });
 }
 
+export function fetchTuning(config: HostConfig): Promise<TuningStatus> {
+  return request<TuningStatus>(config, '/tuning');
+}
+
+/** One allowlisted Boreas command. The host checks the value again. */
+export function applyTuning(
+  config: HostConfig,
+  action: TuningAction,
+  value: string | number,
+): Promise<TuningStatus> {
+  return request<TuningStatus>(config, '/tuning', {
+    method: 'POST',
+    body: { action, value },
+  });
+}
+
 export function describeError(error: unknown): string {
   if (error instanceof LatchError) {
     switch (error.code) {
@@ -187,6 +215,10 @@ export function describeError(error: unknown): string {
         return 'This host runs a Wayland session. Cinnamon screen lock needs an X11 session.';
       case 'screensaver':
         return 'The screensaver did not answer. Check that the Cinnamon desktop session is running.';
+      case 'tuning':
+        return error.message;
+      case 'tuning-unavailable':
+        return error.message;
       case 'unlock-disabled':
         return 'Remote unlock is turned off on this host. Set LATCH_ALLOW_UNLOCK=1 in its env file and restart latchd.';
       case 'power-disabled':

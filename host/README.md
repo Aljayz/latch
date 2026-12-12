@@ -14,12 +14,44 @@ Tailscale Serve can reach it.
 | POST   | `/unlock` | bearer | Unlocks it; 403 when disabled, 429 when too soon, 503 before login |
 | POST   | `/reboot` | bearer | Queues `systemctl reboot`; 202 Accepted           |
 | POST   | `/shutdown` | bearer | Queues `systemctl poweroff`; 202 Accepted       |
+| GET    | `/tuning` | bearer | Boreas state: mode, temps, fans, light, limit |
+| POST   | `/tuning` | bearer | One allowlisted Boreas command, JSON body       |
+
+## Tuning with Boreas
+
+`tuning.py` reads `boreasctl status` and sends one fixed command per tap:
+`mode`, `kbd`, `charge`, `cputemp` or `gpu`. It never uses a shell, and it
+checks each value first (for example `charge` must be 40 to 100). Latch does
+not install Boreas and does not talk to the kernel itself.
+
+Boreas is an optional capability, off until the host proves it can work. The
+host checks four things: Linux, an ASUS DMI vendor, a ROG or TUF product name
+(a hint, not proof), and a real ASUS kernel interface (`asus-wmi` or
+`asus-armoury`). It also needs the `boreasctl` command and the `boreasd`
+daemon. `/health` and `/tuning` return this object:
+
+```json
+{"supported": true, "installed": true, "available": true, "reason": null}
+```
+
+`supported` is Linux plus the ROG/TUF hardware and kernel interface.
+`installed` means both Boreas binaries were found. `available` means Boreas
+answered for this request. Every `POST /tuning` is refused with 503 when
+`available` is false, so hiding the controls in an app is not the only guard.
+When the host is not supported, the app hides the Tuning tab and shows no
+error. All other routes keep working.
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/tuning
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"action":"mode","value":"turbo"}' http://127.0.0.1:8765/tuning
+```
 
 ## Install on the Mint laptop
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp battery.py screensaver.py session.py bootlock.py power.py app.py \
+cp battery.py screensaver.py session.py bootlock.py power.py tuning.py app.py \
   ~/.local/share/latchd/
 cp env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env

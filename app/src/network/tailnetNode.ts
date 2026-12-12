@@ -1,65 +1,79 @@
-import { Paths } from 'expo-file-system';
+import { useCallback, useEffect, useState } from 'react';
 
 import * as Tailnet from '../../modules/latch-tailnet/src/LatchTailnet';
-import type { TailnetAction, TailnetStatus } from '../../modules/latch-tailnet/src/LatchTailnet';
-import type { HostConfig } from '../types';
+import type {
+  HttpRequestOptions,
+  TailnetAction,
+  TailnetPeer,
+  TailnetReply,
+  TailnetStatus,
+} from '../../modules/latch-tailnet/src/LatchTailnet';
 
-export type { TailnetAction, TailnetStatus };
+export type { TailnetAction, TailnetPeer, TailnetStatus };
 
 /** The name this phone shows in the tailnet. */
 export const NODE_HOSTNAME = 'latch-phone';
 
-/**
- * App-private storage for the node identity. The same folder on every start
- * means one node in the tailnet, not a new one each time.
- */
-export function nodeStateDir(): string {
-  return `${Paths.document.uri.replace(/^file:\/\//, '')}/tailnet`;
-}
-
 export const isTailnetAvailable = Tailnet.isTailnetAvailable;
 
-export function readStatus(): TailnetStatus {
-  return Tailnet.readStatus();
+/** The app-private folder that holds the node identity, or ''. */
+export function nodeStateDir(): string {
+  return Tailnet.nodeStateDir();
 }
 
-export function readAuthURL(): string {
-  return Tailnet.readAuthURL();
-}
+export const readStatus = Tailnet.readStatus;
 
+export const readAuthURL = Tailnet.readAuthURL;
+
+/** Start the node. The same folder keeps the same node, even after an update. */
 export async function startNode(): Promise<void> {
-  await Tailnet.startNode(nodeStateDir(), NODE_HOSTNAME);
+  await Tailnet.startNode(NODE_HOSTNAME);
 }
 
 export async function stopNode(): Promise<void> {
   await Tailnet.stopNode();
 }
 
-/** The laptop host and port from the saved host URL. */
-export function targetOf(config: HostConfig): { host: string; port: number } {
-  const url = new URL(config.baseUrl);
-  const port = url.port ? Number(url.port) : 443;
-  return { host: url.hostname, port: Number.isFinite(port) && port > 0 ? port : 443 };
+/** The other machines in the tailnet, for the host picker. */
+export function listPeers(): TailnetPeer[] {
+  if (!Tailnet.isTailnetAvailable()) {
+    return [];
+  }
+  return Tailnet.listPeers();
 }
 
 /** Send one host request through the node and return the status and body. */
-export function requestOverTailnet(options: {
-  method: 'GET' | 'POST';
-  url: string;
-  headers: Record<string, string>;
-  body?: string;
-  timeoutMs: number;
-}): Promise<{ status: number; body: string }> {
+export function requestOverTailnet(options: HttpRequestOptions): Promise<TailnetReply> {
   return Tailnet.httpRequest(options);
 }
 
-/** Send one allowlisted action to the saved laptop over the tailnet. */
-export async function sendAction(config: HostConfig, action: TailnetAction): Promise<string> {
-  const target = targetOf(config);
-  return Tailnet.sendCommand({
-    targetHost: target.host,
-    port: target.port,
-    action,
-    token: config.token,
-  });
+function sameStatus(a: TailnetStatus, b: TailnetStatus): boolean {
+  return (
+    a.state === b.state &&
+    a.selfIP === b.selfIP &&
+    a.hostname === b.hostname &&
+    a.authURL === b.authURL &&
+    a.detail === b.detail
+  );
+}
+
+/**
+ * The node state, read again on a timer. The phone shows it, so the timer only
+ * costs one small native call. The second value reads it right away.
+ */
+export function useNodeStatus(pollMs = 2500): [TailnetStatus, () => void] {
+  const [status, setStatus] = useState<TailnetStatus>(() => Tailnet.readStatus());
+
+  const refresh = useCallback(() => {
+    const next = Tailnet.readStatus();
+    setStatus((prev) => (sameStatus(prev, next) ? prev : next));
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, pollMs);
+    return () => clearInterval(timer);
+  }, [pollMs, refresh]);
+
+  return [status, refresh];
 }

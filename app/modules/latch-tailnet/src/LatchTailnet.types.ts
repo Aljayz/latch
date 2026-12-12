@@ -16,6 +16,19 @@ export type TailnetStatus = {
   detail: string;
 };
 
+/** One other machine in the tailnet, as the host picker shows it. */
+export type TailnetPeer = {
+  /** The tailnet host name, e.g. mint-laptop. */
+  hostname: string;
+  /** The full MagicDNS name, e.g. mint-laptop.tail1234.ts.net, or ''. */
+  dnsName: string;
+  /** The tailnet address, e.g. 100.64.0.2, or ''. */
+  ip: string;
+  /** The operating system the node reported, e.g. linux. */
+  os: string;
+  online: boolean;
+};
+
 export type SendOptions = {
   targetHost: string;
   port: number;

@@ -22,9 +22,10 @@ from pathlib import Path
 import bootlock
 import power as power_module
 import screensaver
+import tuning as tuning_module
 from battery import read_battery
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 UNLOCK_COOLDOWN = float(os.environ.get("LATCH_UNLOCK_COOLDOWN", "2"))
 POWER_COOLDOWN = float(os.environ.get("LATCH_POWER_COOLDOWN", "5"))
 DEFAULT_ENV_FILE = Path.home() / ".config/host-control/env"
@@ -72,11 +73,13 @@ class HostService:
         allow_unlock: bool | None = None,
         power=power_module,
         allow_power: bool | None = None,
+        tuning=tuning_module,
     ) -> None:
         self.token = token
         self.battery_reader = battery_reader
         self.screen = screen
         self.power = power
+        self.tuning = tuning
         if allow_unlock is None:
             allow_unlock = _flag("LATCH_ALLOW_UNLOCK")
         if allow_power is None:
@@ -112,6 +115,9 @@ class HostService:
             "unlockEnabled": self.allow_unlock,
             "powerEnabled": self.allow_power,
         }
+        caps = self.boreas()
+        if caps is not None:
+            body["boreas"] = caps
         if wayland:
             body["warning"] = "cinnamon-screensaver is disabled in wayland sessions"
         return 200, body
@@ -236,6 +242,29 @@ class HostService:
     def shutdown(self, force: bool = False) -> tuple[int, dict]:
         return self._power("shutdown", force)
 
+    def tuning_status(self) -> tuple[int, dict]:
+        return 200, self.tuning.status()
+
+    def boreas(self) -> dict | None:
+        """The capability object for the handshake, or None if the module is old."""
+        check = getattr(self.tuning, "capabilities", None)
+        if check is None:
+            return None
+        try:
+            return check()
+        except Exception:  # pragma: no cover - defensive
+            return None
+
+    def tuning_apply(self, payload: dict) -> tuple[int, dict]:
+        action = payload.get("action")
+        if not isinstance(action, str):
+            return 400, {"error": "action must be a string", "code": "invalid"}
+        try:
+            return 200, self.tuning.apply(action, payload.get("value"))
+        except tuning_module.TuningError as exc:
+            status = 400 if exc.code == "invalid" else 503
+            return status, {"error": str(exc), "code": exc.code}
+
 
 class LatchHandler(BaseHTTPRequestHandler):
     service: HostService
@@ -273,14 +302,17 @@ class LatchHandler(BaseHTTPRequestHandler):
             if self._require_auth():
                 self._send(*self.service.time())
             return
+        if path == "/tuning":
+            if self._require_auth():
+                self._send(*self.service.tuning_status())
+            return
         self._send(404, {"error": "not found", "code": "not_found"})
 
     def do_POST(self) -> None:
         path, _, query = self.path.partition("?")
-        # Drain the body so the connection stays usable.
+        # Read the body once, so the connection stays usable.
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
+        body = self.rfile.read(length) if length else b""
         force = "force=1" in query or "force=true" in query
         if path == "/lock":
             if self._require_auth():
@@ -297,6 +329,22 @@ class LatchHandler(BaseHTTPRequestHandler):
         if path == "/shutdown":
             if self._require_auth():
                 self._send(*self.service.shutdown(force))
+            return
+        if path == "/tuning":
+            if not self._require_auth():
+                return
+            if len(body) > 8 * 1024:
+                self._send(413, {"error": "the body is too big", "code": "invalid"})
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                self._send(400, {"error": "the body is not JSON", "code": "invalid"})
+                return
+            if not isinstance(payload, dict):
+                self._send(400, {"error": "the body must be an object", "code": "invalid"})
+                return
+            self._send(*self.service.tuning_apply(payload))
             return
         self._send(404, {"error": "not found", "code": "not_found"})
 

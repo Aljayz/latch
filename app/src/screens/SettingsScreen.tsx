@@ -1,6 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Server, ShieldCheck } from 'lucide-react-native';
-import { useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Server,
+  ShieldCheck,
+} from 'lucide-react-native';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,6 +27,12 @@ import { describeError, fetchStatus } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import { Card } from '../components/Card';
 import { TailnetCard } from '../components/TailnetCard';
+import {
+  isTailnetAvailable,
+  listPeers,
+  useNodeStatus,
+  type TailnetPeer,
+} from '../network/tailnetNode';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
 import type { HostConfig } from '../types';
 import { APP_VERSION, IS_BETA } from '../update/channel';
@@ -24,9 +40,52 @@ import { APP_VERSION, IS_BETA } from '../update/channel';
 const FIELD =
   'mt-2 rounded-2xl border border-ink-700 bg-ink-900 px-4 py-3.5 text-sm text-fog-100';
 
+const PEER_POLL_MS = 5000;
+
 /** The field shows only the host. The https:// part is fixed in front of it. */
 function stripScheme(value: string): string {
   return value.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/+$/, '');
+}
+
+/** The host to dial for a tailnet machine: the MagicDNS name, else the name. */
+function peerHost(peer: TailnetPeer): string {
+  return peer.dnsName || peer.hostname;
+}
+
+/**
+ * The machines in the tailnet, read again on a timer while the node is
+ * connected. The node is the only way to name them, so it must be on first.
+ */
+function usePeers(enabled: boolean): TailnetPeer[] {
+  const [peers, setPeers] = useState<TailnetPeer[]>([]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setPeers([]);
+      return;
+    }
+    let active = true;
+    const read = () => {
+      if (!active) {
+        return;
+      }
+      const next = listPeers();
+      setPeers((prev) =>
+        prev.length === next.length &&
+        prev.every((item, index) => item.hostname === next[index]?.hostname && item.online === next[index]?.online)
+          ? prev
+          : next,
+      );
+    };
+    read();
+    const timer = setInterval(read, PEER_POLL_MS);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [enabled]);
+
+  return peers;
 }
 
 type Props = {
@@ -51,11 +110,28 @@ export function SettingsScreen({
   const [host, setHost] = useState(stripScheme(initial?.baseUrl ?? ''));
   const [token, setToken] = useState(initial?.token ?? '');
   const [label, setLabel] = useState(initial?.label ?? '');
+  const [labelTouched, setLabelTouched] = useState(Boolean(initial?.label));
+  const [advanced, setAdvanced] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const supported = isTailnetAvailable();
+  const [node] = useNodeStatus();
+  const nodeConnected = supported && node.state === 'connected';
+  const peers = usePeers(nodeConnected);
+
+  const choose = (peer: TailnetPeer) => {
+    setHost(peerHost(peer));
+    // The tailnet name is the label until the person changes it themselves.
+    if (!labelTouched) {
+      setLabel(peer.hostname);
+    }
+    setError(null);
+    setNotice(null);
+  };
 
   const save = async () => {
     setBusy(true);
@@ -100,6 +176,7 @@ export function SettingsScreen({
           setHost('');
           setToken('');
           setLabel('');
+          setLabelTouched(false);
           setNotice(null);
           setError(null);
           onUnpaired?.();
@@ -107,6 +184,8 @@ export function SettingsScreen({
       },
     ]);
   };
+
+  const selected = stripScheme(host);
 
   return (
     <KeyboardAvoidingView
@@ -157,27 +236,62 @@ export function SettingsScreen({
         </Card>
 
         <Card className="mt-4">
-          <View className="flex-row items-center">
-            <Server size={14} color="#8A94A6" />
-            <Text className="ml-2 text-[11px] uppercase tracking-[2px] text-fog-500">Host URL</Text>
+          <View className="flex-row items-center justify-between">
+            <View className="flex-row items-center">
+              <Server size={14} color="#8A94A6" />
+              <Text className="ml-2 text-[11px] uppercase tracking-[2px] text-fog-500">Host</Text>
+            </View>
+            {nodeConnected ? (
+              <Text className="text-[11px] text-fog-500">
+                {peers.length} {peers.length === 1 ? 'machine' : 'machines'}
+              </Text>
+            ) : null}
           </View>
-          <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pl-4">
-            <Text className="py-3.5 font-mono text-sm text-fog-500">https://</Text>
-            <TextInput
-              value={host}
-              onChangeText={(value) => setHost(stripScheme(value))}
-              placeholder="mint.tailnet.ts.net"
-              placeholderTextColor="#626C7D"
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              inputMode="url"
-              className="flex-1 py-3.5 font-mono text-sm text-fog-100"
-            />
-          </View>
-          <Text className="mt-2 text-xs text-fog-500">
-            Type the host name only. The https:// part is already there.
-          </Text>
+
+          {!supported ? (
+            <Text className="mt-3 text-sm leading-5 text-fog-300">
+              This build has no embedded tailnet. Type the host under Advanced.
+            </Text>
+          ) : !nodeConnected ? (
+            <Text className="mt-3 text-sm leading-5 text-fog-300">
+              Start the embedded node at the bottom of this screen. Latch then lists the
+              machines in your tailnet here, so you only pick one.
+            </Text>
+          ) : peers.length === 0 ? (
+            <Text className="mt-3 text-sm leading-5 text-fog-300">
+              No other machine in your tailnet yet. Turn Tailscale on for the Mint laptop, then
+              check again.
+            </Text>
+          ) : (
+            peers.map((peer) => {
+              const isSelected = selected === peerHost(peer);
+              return (
+                <Pressable
+                  key={peer.hostname}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  onPress={() => choose(peer)}
+                  className={`mt-2 flex-row items-center justify-between rounded-2xl border px-4 py-3 ${
+                    isSelected ? 'border-mint-400 bg-ink-800' : 'border-ink-700 bg-ink-900'
+                  }`}
+                >
+                  <View className="flex-1 pr-3">
+                    <Text className="text-sm text-fog-100">{peer.hostname}</Text>
+                    <Text className="mt-0.5 font-mono text-[11px] text-fog-500">
+                      {peer.online ? peer.ip || 'online' : `${peer.ip || 'no address'} · offline`}
+                    </Text>
+                  </View>
+                  {isSelected ? <Check size={16} color="#59E0B0" /> : null}
+                </Pressable>
+              );
+            })
+          )}
+
+          {selected ? (
+            <Text className="mt-3 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
+              https://{selected}
+            </Text>
+          ) : null}
 
           <View className="mt-5 flex-row items-center">
             <KeyRound size={14} color="#8A94A6" />
@@ -210,16 +324,61 @@ export function SettingsScreen({
             </Pressable>
           </View>
 
-          <Text className="mt-5 text-[11px] uppercase tracking-[2px] text-fog-500">
-            Label (optional)
-          </Text>
-          <TextInput
-            value={label}
-            onChangeText={setLabel}
-            placeholder="Mint host"
-            placeholderTextColor="#626C7D"
-            className={FIELD}
-          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: advanced }}
+            onPress={() => setAdvanced((value) => !value)}
+            className="mt-4 flex-row items-center"
+          >
+            {advanced ? (
+              <ChevronUp size={16} color="#8A94A6" />
+            ) : (
+              <ChevronDown size={16} color="#8A94A6" />
+            )}
+            <Text className="ml-2 text-sm text-fog-300">Advanced</Text>
+          </Pressable>
+
+          {advanced ? (
+            <View>
+              <Text className="mt-4 text-[11px] uppercase tracking-[2px] text-fog-500">
+                Label (optional)
+              </Text>
+              <TextInput
+                value={label}
+                onChangeText={(value) => {
+                  setLabel(value);
+                  setLabelTouched(true);
+                }}
+                placeholder="Mint host"
+                placeholderTextColor="#626C7D"
+                className={FIELD}
+              />
+              <Text className="mt-1.5 text-xs text-fog-500">
+                The name Latch shows. It starts as the tailnet name of the machine.
+              </Text>
+
+              <Text className="mt-5 text-[11px] uppercase tracking-[2px] text-fog-500">
+                Host URL
+              </Text>
+              <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pl-4">
+                <Text className="py-3.5 font-mono text-sm text-fog-500">https://</Text>
+                <TextInput
+                  value={host}
+                  onChangeText={(value) => setHost(stripScheme(value))}
+                  placeholder="mint.tailnet.ts.net"
+                  placeholderTextColor="#626C7D"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  inputMode="url"
+                  className="flex-1 py-3.5 font-mono text-sm text-fog-100"
+                />
+              </View>
+              <Text className="mt-1.5 text-xs text-fog-500">
+                Type the host name only. The https:// part is already there.
+              </Text>
+            </View>
+          ) : null}
         </Card>
 
         {error ? (
@@ -258,7 +417,7 @@ export function SettingsScreen({
           </Pressable>
         ) : null}
 
-        <TailnetCard config={initial} />
+        <TailnetCard />
 
         <Card className="mt-8">
           <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">

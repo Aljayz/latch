@@ -6,13 +6,14 @@ the phone node and the laptop node in your own tailnet.
 
 ## What the app can do
 
-Six calls, and nothing else:
+Seven calls, and nothing else:
 
 | Call | Meaning |
 | --- | --- |
-| `startNode(stateDir, hostname)` | Start the node. The same `stateDir` keeps the same node. |
+| `startNode(hostname)` | Start the node in the app files folder, which keeps the same node. |
 | `readAuthURL()` | The Tailscale sign-in link for the first run. |
 | `readStatus()` | `disconnected`, `needs-auth` or `connected`, plus the node address. |
+| `listPeers()` | The other machines in the tailnet: name, MagicDNS name, address, online. |
 | `httpRequest(options)` | Send one `GET` or `POST` to an allowlisted laptop path and return the status and body. |
 | `sendCommand(...)` | Send one allowlisted action to the laptop. |
 | `stopNode()` | Stop the node and keep its identity. |
@@ -20,6 +21,18 @@ Six calls, and nothing else:
 The node is a userspace process inside the app, so the app's own `fetch`
 cannot reach the tailnet: Android knows nothing about the node. Every host call
 must go through `httpRequest`, which uses the node's `HTTPClient()`.
+
+## Node identity across updates
+
+The node keeps its state in the app files folder (`filesDir/tailnet`), which
+Android keeps when it installs an update. The module picks that folder on the
+native side, so a change in an Expo path helper cannot move it. The sign-in is
+kept on `stopNode()` too. An update therefore reuses the same node instead of
+adding a second one to the tailnet.
+
+A full uninstall erases the folder, and Android asks for that when the new APK
+has a different signing key. Sign the updates with the same key to keep the
+node.
 
 The actions are `lock`, `sleep`, `reboot` and `shutdown`. A shell command can
 never pass through, because the Go layer builds the URL path from a fixed list.

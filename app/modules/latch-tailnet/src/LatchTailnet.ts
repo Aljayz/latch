@@ -1,11 +1,18 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
-import type { HttpRequestOptions, SendOptions, TailnetReply, TailnetStatus } from './LatchTailnet.types';
+import type {
+  HttpRequestOptions,
+  SendOptions,
+  TailnetPeer,
+  TailnetReply,
+  TailnetStatus,
+} from './LatchTailnet.types';
 
 export type {
   HttpRequestOptions,
   SendOptions,
   TailnetAction,
+  TailnetPeer,
   TailnetReply,
   TailnetState,
   TailnetStatus,
@@ -13,9 +20,11 @@ export type {
 
 /** The native surface. Strings and numbers only, like the Go boundary. */
 type NativeTailnet = {
-  start(stateDir: string, hostname: string): Promise<void>;
+  start(hostname: string): Promise<void>;
+  stateDir(): string;
   getAuthURL(): string;
   getStatus(): string;
+  listPeers(): string;
   sendCommand(
     targetHost: string,
     port: number,
@@ -69,9 +78,17 @@ const EMPTY: TailnetStatus = {
   detail: '',
 };
 
-/** Start the node. The same stateDir keeps the same node identity. */
-export async function startNode(stateDir: string, hostname: string): Promise<void> {
-  await required().start(stateDir, hostname);
+/**
+ * Start the node. The app files folder holds the node identity, so an app
+ * update keeps the same node and does not ask for a new sign-in.
+ */
+export async function startNode(hostname: string): Promise<void> {
+  await required().start(hostname);
+}
+
+/** The folder that holds the node identity. */
+export function nodeStateDir(): string {
+  return native()?.stateDir() ?? '';
 }
 
 /** Stop the node. The identity stays on disk for the next start. */
@@ -101,6 +118,34 @@ export function readStatus(): TailnetStatus {
     };
   } catch {
     return EMPTY;
+  }
+}
+
+/**
+ * The other machines in the tailnet, so the person picks a host instead of
+ * typing it. An empty list means the node is off or the list is not ready.
+ */
+export function listPeers(): TailnetPeer[] {
+  const module = native();
+  if (!module) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(module.listPeers()) as Partial<TailnetPeer>[];
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .filter((item): item is Partial<TailnetPeer> => Boolean(item && item.hostname))
+      .map((item) => ({
+        hostname: String(item.hostname),
+        dnsName: item.dnsName ?? '',
+        ip: item.ip ?? '',
+        os: item.os ?? '',
+        online: Boolean(item.online),
+      }));
+  } catch {
+    return [];
   }
 }
 

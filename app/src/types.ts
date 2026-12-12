@@ -31,6 +31,56 @@ export type HostStatus = {
   timestamp: string;
 };
 
+export type TuningMode = {
+  id: number | null;
+  name: string;
+  builtin: boolean;
+};
+
+export type BoreasCapability = {
+  supported: boolean;
+  installed: boolean;
+  available: boolean;
+  reason: string | null;
+};
+
+export type TuningStatus = {
+  available: boolean;
+  supported: boolean;
+  installed: boolean;
+  reason: string | null;
+  profile: string | null;
+  modes: TuningMode[];
+  ac: boolean;
+  auto: { onAc: string | null; onBattery: string | null };
+  battery: {
+    capacity: number | null;
+    status: string | null;
+    limit: number | null;
+    powerW: number | null;
+  };
+  fans: { cpu: number | null; gpu: number | null };
+  temps: { cpu: number | null; gpu: number | null };
+  keyboard: { brightness: number | null; max: number };
+  aura: { device: boolean; mode: string | null; color: number[] | null; oneColor: boolean; modes: string[] };
+  cpuTemp: { min: number | null; max: number | null; target: number | null; state: string | null };
+  gpu: string | null;
+  fanCurves: string[];
+  tempPeak: number | null;
+  notice: string;
+  capabilities: {
+    modes: boolean;
+    keyboardBacklight: boolean;
+    chargeLimit: boolean;
+    cpuTempTarget: boolean;
+    gpuMode: boolean;
+    fanCurves: boolean;
+    aura: boolean;
+  };
+};
+
+export type TuningAction = 'mode' | 'keyboard' | 'charge' | 'cpuTemp' | 'gpu';
+
 export type Health = {
   ok: boolean;
   service: string;
@@ -39,5 +89,6 @@ export type Health = {
   lockSupported: boolean;
   unlockEnabled?: boolean;
   powerEnabled?: boolean;
+  boreas?: BoreasCapability | null;
   warning?: string;
 };

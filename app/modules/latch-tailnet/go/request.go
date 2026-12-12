@@ -28,6 +28,7 @@ var allowedPaths = map[string]bool{
 	"/unlock":   true,
 	"/reboot":   true,
 	"/shutdown": true,
+	"/tuning":   true,
 }
 
 // allowedHeaders keeps the app from sending anything else to the laptop.

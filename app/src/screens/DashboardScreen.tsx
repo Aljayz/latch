@@ -31,6 +31,7 @@ import { ActionButton } from '../components/ActionButton';
 import { BatteryGauge } from '../components/BatteryGauge';
 import { Card } from '../components/Card';
 import { ConnectionPill } from '../components/ConnectionPill';
+import { ModeChip } from '../components/ModeChip';
 import { StatCell } from '../components/StatCell';
 import { useTailnetStatus } from '../network/tailnetStatus';
 import { requireDeviceUnlock } from '../security/deviceAuth';
@@ -264,7 +265,7 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
   return (
     <ScrollView
       className="flex-1 bg-ink-950"
-      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40 }}
+      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 130 }}
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#59E0B0" />
       }
@@ -284,8 +285,9 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         </Pressable>
       </View>
 
-      <View className="mt-4">
+      <View className="mt-4 flex-row flex-wrap items-center">
         <ConnectionPill state={tailnet.state} />
+        {config ? <ModeChip config={config} /> : null}
       </View>
 
       {error ? (
