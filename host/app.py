@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import bootlock
 import power as power_module
 import screensaver
 from battery import read_battery
@@ -100,12 +101,14 @@ class HostService:
     def health(self) -> tuple[int, dict]:
         session = self._session()
         wayland = session == "wayland"
+        no_session = session == "none"
         body = {
             "ok": True,
             "service": "latchd",
             "version": VERSION,
             "sessionType": session,
-            "lockSupported": not wayland,
+            "lockSupported": not wayland and not no_session,
+            "loginScreen": no_session,
             "unlockEnabled": self.allow_unlock,
             "powerEnabled": self.allow_power,
         }
@@ -115,13 +118,16 @@ class HostService:
 
     def status(self) -> tuple[int, dict]:
         session = self._session()
-        screen: dict = {"sessionType": session, "supported": session != "wayland"}
+        screen: dict = {
+            "sessionType": session,
+            "supported": session not in ("wayland", "none"),
+        }
+        try:
+            screen.update(self.screen.query())
+        except screensaver.ScreensaverError as exc:
+            screen.update({"active": None, "error": str(exc), "code": exc.code})
+            log.warning("screensaver query failed: %s", exc)
         if screen["supported"]:
-            try:
-                screen.update(self.screen.query())
-            except screensaver.ScreensaverError as exc:
-                screen.update({"error": str(exc), "code": exc.code})
-                log.warning("screensaver query failed: %s", exc)
             try:
                 screen["secondsActive"] = self.screen.time()
             except screensaver.ScreensaverError:
@@ -132,12 +138,20 @@ class HostService:
             "timestamp": _now(),
         }
 
+    def _no_session(self) -> tuple[int, dict] | None:
+        if self._session() == "none":
+            return 503, {"error": screensaver.NO_SESSION, "code": "no-session"}
+        return None
+
     def lock(self) -> tuple[int, dict]:
         if self._session() == "wayland":
             return 503, {
                 "error": "cinnamon-screensaver is disabled in wayland sessions",
                 "code": "wayland",
             }
+        missing = self._no_session()
+        if missing:
+            return missing
         try:
             method = self.screen.lock()
         except screensaver.ScreensaverError as exc:
@@ -156,6 +170,9 @@ class HostService:
                 "error": "cinnamon-screensaver is disabled in wayland sessions",
                 "code": "wayland",
             }
+        missing = self._no_session()
+        if missing:
+            return missing
         now = time.monotonic()
         if now - self._last_unlock < UNLOCK_COOLDOWN:
             return 429, {"error": "an unlock was just sent", "code": "rate_limited"}
@@ -173,6 +190,9 @@ class HostService:
         }
 
     def time(self) -> tuple[int, dict]:
+        missing = self._no_session()
+        if missing:
+            return missing
         try:
             return 200, {"seconds": self.screen.time()}
         except screensaver.ScreensaverError as exc:
@@ -304,6 +324,8 @@ def main(argv: list[str] | None = None) -> int:
     token = load_token(Path(args.env_file))
     service = HostService(token)
     server = make_server(args.host, args.port, service)
+    # Started at boot: lock the screen once when auto-login opens a session.
+    bootlock.start(screensaver.lock)
 
     def stop(signum, _frame):
         log.info("signal %s, shutting down", signum)

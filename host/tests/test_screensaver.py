@@ -1,46 +1,110 @@
+import pytest
+
 import screensaver
 
+X11 = {"id": "c2", "type": "x11", "active": True, "state": "active", "locked": None}
 
-def test_query_inactive(monkeypatch):
-    monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: "The screensaver is inactive")
-    assert screensaver.query()["active"] is False
+
+def with_session(monkeypatch, found=None):
+    found = X11 if found is None else found
+    monkeypatch.setattr(screensaver.session, "find", lambda refresh=False: found)
 
 
 def test_query_active(monkeypatch):
+    with_session(monkeypatch)
     monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: "The screensaver is active")
-    assert screensaver.query()["active"] is True
+
+    state = screensaver.query()
+
+    assert state["active"] is True
+    assert state["unknown"] is False
+
+
+def test_query_inactive(monkeypatch):
+    with_session(monkeypatch)
+    monkeypatch.setattr(
+        screensaver, "_run", lambda args, timeout=None: "The screensaver is inactive"
+    )
+
+    assert screensaver.query()["active"] is False
+
+
+def test_query_trusts_the_lock_hint_without_x(monkeypatch):
+    with_session(monkeypatch, dict(X11, locked=True))
+
+    def no_x(args, timeout=None):
+        raise screensaver.ScreensaverError("Can't connect to screensaver!")
+
+    monkeypatch.setattr(screensaver, "_run", no_x)
+
+    state = screensaver.query()
+
+    assert state["active"] is True
+    assert state["source"] == "logind"
+
+
+def test_query_is_unknown_without_a_session(monkeypatch):
+    with_session(monkeypatch, found=False)
+
+    state = screensaver.query()
+
+    assert state["active"] is None
+    assert state["unknown"] is True
+    assert state["source"] == "none"
+
+
+def test_query_is_unknown_in_wayland(monkeypatch):
+    with_session(monkeypatch, {"id": "c2", "type": "wayland", "locked": None})
+
+    assert screensaver.query()["active"] is None
+    assert screensaver.query()["source"] == "wayland"
+
+
+def test_query_is_unknown_when_x_does_not_answer(monkeypatch):
+    with_session(monkeypatch)
+
+    def no_x(args, timeout=None):
+        raise screensaver.ScreensaverError("Can't connect to screensaver!")
+
+    monkeypatch.setattr(screensaver, "_run", no_x)
+
+    state = screensaver.query()
+
+    assert state["active"] is None
+    assert state["unknown"] is True
 
 
 def test_time_reads_seconds(monkeypatch):
+    with_session(monkeypatch)
     monkeypatch.setattr(
         screensaver,
         "_run",
         lambda args, timeout=None: "The screensaver has been active for 92 seconds",
     )
+
     assert screensaver.time() == 92
 
 
-def test_time_returns_none_when_inactive(monkeypatch):
-    monkeypatch.setattr(
-        screensaver,
-        "_run",
-        lambda args, timeout=None: "The screensaver is not currently active.",
-    )
-    assert screensaver.time() is None
+def test_time_needs_a_session(monkeypatch):
+    with_session(monkeypatch, found=False)
+
+    with pytest.raises(screensaver.ScreensaverError) as err:
+        screensaver.time()
+
+    assert err.value.code == "no-session"
 
 
 def test_run_rejects_wayland_sessions(monkeypatch):
-    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
-    try:
+    with_session(monkeypatch, {"id": "c2", "type": "wayland", "locked": None})
+
+    with pytest.raises(screensaver.ScreensaverError) as err:
         screensaver._run(["--query"])
-    except screensaver.ScreensaverError as exc:
-        assert exc.code == "wayland"
-    else:  # pragma: no cover
-        raise AssertionError("expected ScreensaverError")
+
+    assert err.value.code == "wayland"
 
 
 def test_run_maps_dbus_failure(monkeypatch):
-    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    with_session(monkeypatch)
 
     class Proc:
         returncode = 1
@@ -48,81 +112,80 @@ def test_run_maps_dbus_failure(monkeypatch):
         stderr = "Can't connect to screensaver!"
 
     monkeypatch.setattr(screensaver.subprocess, "run", lambda *a, **k: Proc())
-    try:
+
+    with pytest.raises(screensaver.ScreensaverError) as err:
         screensaver._run(["--lock"])
-    except screensaver.ScreensaverError as exc:
-        assert exc.code == "screensaver"
-    else:  # pragma: no cover
-        raise AssertionError("expected ScreensaverError")
+
+    assert err.value.code == "screensaver"
+
+
+def test_lock_uses_logind_first(monkeypatch):
+    with_session(monkeypatch)
+    calls = []
+    monkeypatch.setattr(screensaver.session, "lock", lambda sid: calls.append(sid) or True)
+    monkeypatch.setattr(screensaver, "_x_state", lambda: None)
+
+    assert screensaver.lock() == "loginctl lock-session"
+    assert calls == ["c2"]
+
+
+def test_lock_falls_back_to_cinnamon(monkeypatch):
+    with_session(monkeypatch)
+    monkeypatch.setattr(screensaver.session, "lock", lambda sid: False)
+    states = iter([True, True])
+    monkeypatch.setattr(screensaver, "_x_state", lambda: next(states, True))
+    monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: "Screen locked")
+
+    assert screensaver.lock() == "cinnamon-screensaver-command --lock"
+
+
+def test_lock_needs_a_session(monkeypatch):
+    with_session(monkeypatch, found=False)
+
+    with pytest.raises(screensaver.ScreensaverError) as err:
+        screensaver.lock()
+
+    assert err.value.code == "no-session"
 
 
 def test_unlock_skips_when_already_unlocked(monkeypatch):
+    with_session(monkeypatch)
     calls = []
-    monkeypatch.setattr(screensaver, "query", lambda: {"active": False, "raw": "inactive"})
+    monkeypatch.setattr(screensaver, "_x_state", lambda: False)
     monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: calls.append(args) or "")
 
     assert screensaver.unlock() == "already-unlocked"
     assert calls == []
 
 
-def test_unlock_uses_deactivate(monkeypatch):
-    state = {"active": True}
+def test_unlock_uses_logind(monkeypatch):
+    with_session(monkeypatch)
     calls = []
+    monkeypatch.setattr(screensaver.session, "unlock", lambda sid: calls.append(sid) or True)
+    states = iter([True, False])
+    monkeypatch.setattr(screensaver, "_x_state", lambda: next(states, False))
 
-    def fake_run(args, timeout=None):
-        calls.append(args)
-        state["active"] = False
-        return "Screensaver deactivated"
+    assert screensaver.unlock() == "loginctl unlock-session"
+    assert calls == ["c2"]
 
-    monkeypatch.setattr(screensaver, "query", lambda: {"active": state["active"], "raw": ""})
-    monkeypatch.setattr(screensaver, "_run", fake_run)
+
+def test_unlock_uses_deactivate_when_logind_fails(monkeypatch):
+    with_session(monkeypatch)
+    calls = []
+    monkeypatch.setattr(screensaver.session, "unlock", lambda sid: False)
+    monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: calls.append(args) or "")
+    states = iter([True, False])
+    monkeypatch.setattr(screensaver, "_x_state", lambda: next(states, False))
 
     assert screensaver.unlock() == "cinnamon-screensaver-command --deactivate"
     assert calls == [["--deactivate"]]
 
 
-def test_unlock_falls_back_to_loginctl(monkeypatch):
-    state = {"active": True}
-    calls = []
-
-    monkeypatch.setattr(screensaver, "query", lambda: {"active": state["active"], "raw": ""})
-    monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: "")
-
-    def fake_loginctl(action):
-        calls.append(action)
-        state["active"] = False
-        return True
-
-    monkeypatch.setattr(screensaver, "_loginctl", fake_loginctl)
-
-    assert screensaver.unlock() == "loginctl unlock-session"
-    assert calls == ["unlock-session"]
-
-
 def test_unlock_fails_when_still_locked(monkeypatch):
-    monkeypatch.setattr(screensaver, "query", lambda: {"active": True, "raw": ""})
+    with_session(monkeypatch)
+    monkeypatch.setattr(screensaver.session, "unlock", lambda sid: True)
     monkeypatch.setattr(screensaver, "_run", lambda args, timeout=None: "")
-    monkeypatch.setattr(screensaver, "_loginctl", lambda action: True)
+    monkeypatch.setattr(screensaver, "_x_state", lambda: True)
 
-    try:
+    with pytest.raises(screensaver.ScreensaverError):
         screensaver.unlock()
-    except screensaver.ScreensaverError as exc:
-        assert exc.code == "screensaver"
-    else:  # pragma: no cover
-        raise AssertionError("expected ScreensaverError")
-
-
-def test_lock_falls_back_to_loginctl(monkeypatch):
-    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
-    monkeypatch.setenv("XDG_SESSION_ID", "3")
-    calls = []
-
-    def fake_run(args, **kwargs):
-        calls.append(args)
-        raise screensaver.ScreensaverError("Can't connect to screensaver!")
-
-    monkeypatch.setattr(screensaver, "_run", fake_run)
-    monkeypatch.setattr(screensaver, "_loginctl_lock", lambda: calls.append(["loginctl"]) or True)
-
-    assert screensaver.lock() == "loginctl lock-session"
-    assert ["loginctl"] in calls

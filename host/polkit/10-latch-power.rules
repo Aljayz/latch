@@ -1,7 +1,11 @@
-// Let the desktop user of the Latch daemon reboot and power off the machine.
+// Let the desktop user of the Latch daemon reboot, power off, lock and unlock.
 //
 // Linux Mint 22 and Ubuntu 24.04 (polkit 124) read JavaScript rules here.
 // Older releases that still use .pkla files cannot use this file.
+//
+// The lock and unlock actions are needed because the daemon runs as a system
+// service, which is not part of the desktop session. Without them logind
+// refuses the request before the login.
 //
 // Install as root:  /etc/polkit-1/rules.d/10-latch-power.rules
 // Then:             systemctl restart polkit
@@ -13,7 +17,9 @@ polkit.addRule(function (action, subject) {
     "org.freedesktop.login1.reboot",
     "org.freedesktop.login1.reboot-multiple-sessions",
     "org.freedesktop.login1.power-off",
-    "org.freedesktop.login1.power-off-multiple-sessions"
+    "org.freedesktop.login1.power-off-multiple-sessions",
+    "org.freedesktop.login1.lock-sessions",
+    "org.freedesktop.login1.unlock-sessions"
   ];
   if (allowed.indexOf(action.id) >= 0 && subject.user == "aljayz") {
     return polkit.Result.YES;

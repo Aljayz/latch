@@ -1,0 +1,35 @@
+[Unit]
+Description=Latch host control daemon
+Documentation=file:///home/aljayz/.local/share/latchd/README.md
+After=network-online.target lightdm.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The desktop user. Replace aljayz and the /home path on another machine.
+User=aljayz
+Group=aljayz
+EnvironmentFile=/home/aljayz/.config/host-control/env
+# The session bus and X display of that user's desktop. They appear at login,
+# and every request connects then, so the daemon can start before them.
+Environment=HOME=/home/aljayz
+Environment=XDG_SESSION_TYPE=x11
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/aljayz/.Xauthority
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=LATCH_ENV_FILE=/home/aljayz/.config/host-control/env
+# Lock the screen once per boot, after auto-login opens the session.
+Environment=LATCH_LOCK_AT_LOGIN=1
+WorkingDirectory=/home/aljayz/.local/share/latchd
+ExecStart=/usr/bin/python3 /home/aljayz/.local/share/latchd/app.py --host 127.0.0.1 --port 8765
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/aljayz/.local/state/latchd
+
+[Install]
+WantedBy=multi-user.target

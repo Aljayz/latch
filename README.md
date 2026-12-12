@@ -17,6 +17,7 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 - `tailscale serve` gives a valid `https://<host>.<tailnet>.ts.net` name and
   proxies to the daemon. Android release builds block plain HTTP, so this is
   the only route into the host.
+- Both devices need the Tailscale app, signed in to the same tailnet.
 - The daemon also needs a bearer token. The app keeps the token in the Android
   Keystore through `expo-secure-store`.
 
@@ -32,17 +33,19 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/app.py`                        | HTTP API on `127.0.0.1:8765`                    |
 | `host/tailscale/policy.hujson`       | Tag, grant and policy tests                     |
 | `app/`                               | Expo / React Native Android client             |
+| `desktop/`                           | Tauri v2 laptop app (Rust + React + Tailwind)  |
 | `app/src/security/deviceAuth.ts`     | Phone screen-lock check (PIN, pattern, biometrics) |
 | `.github/workflows/release.yml`      | Builds the APK on a tag and adds it to the release |
 | `scripts/build-local-apk.sh`         | Builds a beta APK on this machine               |
-| `Latch-v1.2.1-beta-release.apk`      | Built local APK, ready to install               |
+| `Latch-v1.2.5-beta-mobile.apk`       | Built local APK, ready to install               |
 | `Latch_com.aljayz.latch_.../`        | Source icon, splash and store images            |
 
 ## 1. Set up the host
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp host/battery.py host/screensaver.py host/power.py host/app.py ~/.local/share/latchd/
+cp host/battery.py host/screensaver.py host/session.py host/bootlock.py \
+  host/power.py host/app.py ~/.local/share/latchd/
 cp host/env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \
@@ -57,14 +60,26 @@ XDG_SESSION_TYPE=x11 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus \
   DISPLAY=:0 python3 app.py
 ```
 
-Then start it with your desktop session so it always has the session bus:
+Then start it at boot, before any login. Replace `aljayz` and the home path in
+the unit and the auto-login file with your user name:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp host/systemd/latchd.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now latchd.service
+sudo cp host/systemd/latchd.service /etc/systemd/system/
+sudo cp host/lightdm/50-latch-autologin.conf /etc/lightdm/lightdm.conf.d/
+sudo systemctl daemon-reload
+sudo systemctl enable --now latchd.service
+systemctl --user disable --now latchd.service   # the old unit, if you made it
 ```
+
+Auto-login opens the Cinnamon session with no typing, so the daemon finds it a
+few seconds after boot. `latchd` then locks the screen once, because
+`LATCH_LOCK_AT_LOGIN=1` in the unit. The daemon talks to the session through
+`loginctl`, so it does not need the X display, and it keeps working when
+Cinnamon restarts.
+
+Before that first login the app shows **At the login screen** and only power
+actions work. `host/systemd/latchd-user.service` is the old session-scoped
+unit; keep it only for rollback.
 
 The daemon needs an **X11** Cinnamon session. `cinnamon-screensaver` stops with
 an error in Wayland sessions. See `host/README.md` for the lid-switch settings
@@ -79,28 +94,42 @@ sudo sed -i "s/aljayz/$USER/" /etc/polkit-1/rules.d/10-latch-power.rules
 sudo systemctl restart polkit
 ```
 
-The daemon does not use `sudo`, so `NoNewPrivileges=true` stays in the unit.
+The rule is required now: the daemon is a system service, so the power and lock
+actions do not come from your desktop session. It allows your user to lock and
+unlock the screen, so any process of your user can do the same. The daemon does
+not use `sudo`, so `NoNewPrivileges=true` stays in the unit.
 
-## 2. Expose it with Tailscale
+## 2. Install Tailscale and expose the daemon
+
+Install the Tailscale app on the laptop if it is not there yet
+(`https://tailscale.com/download/linux`), then log in to your tailnet. The
+Latch window shows **Tailscale is not on this laptop** and a **Get Tailscale**
+button until it finds it.
+
+Then expose the daemon. Serve needs root, so the Latch window runs this step
+as root when you press **Finish setup**. By hand, use `sudo`:
 
 ```bash
-tailscale serve --bg --https=443 http://127.0.0.1:8765
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8765
 tailscale serve status --json
 ```
 
-Turn on MagicDNS and HTTPS Certificates in the Tailscale admin console first.
-Tag the laptop `tag:mint-host`, then paste `host/tailscale/policy.hujson` into
-the policy file editor. The grant lets members reach `tcp:443` on the laptop
-and gives the laptop no way to start connections back to your devices.
+Turn on MagicDNS and HTTPS Certificates in the Tailscale admin console. Tag the
+laptop `tag:mint-host`, then paste `host/tailscale/policy.hujson` into the
+policy file editor. The grant lets members reach `tcp:443` on the laptop and
+gives the laptop no way to start connections back to your devices.
 
 ## 3. Pair the phone
 
-1. Install `Latch-v1.2.1-beta-release.apk` (local build) or
-   `Latch-1.2.1-release.apk` (GitHub release) on the phone. Keep a screen lock (PIN,
+1. Install `Latch-v1.2.5-beta-mobile.apk` (local build) or
+   `Latch-1.2.5-release.apk` (GitHub release) on the phone. Keep a screen lock (PIN,
    pattern, password or fingerprint) on the phone. Latch asks for it.
-2. Turn Tailscale on for the phone.
+2. Install the Tailscale app on the phone if it is not there yet, then log in
+   to the same tailnet. **Settings** in Latch has a **Get Tailscale** button.
+   Turn Tailscale on before you use Latch.
 3. Open Latch and enter:
-   - Host URL: `https://<host>.<tailnet>.ts.net`
+   - Host URL: the host name only, like `<host>.<tailnet>.ts.net`. Latch puts
+     `https://` in front for you.
    - Token: the value of `LATCH_TOKEN` in `~/.config/host-control/env`
 4. Tap **Test connection**, then **Save and connect**.
 
@@ -112,13 +141,25 @@ needs two steps: a confirmation dialog, then the Android screen lock prompt
 (PIN, pattern, password, fingerprint or face). If the phone has no screen lock,
 the app tells you to set one first.
 
-Latch also locks itself when it opens and when it comes back from the
-background. Screenshots are blocked, and the recents preview is blank.
+Latch also locks itself when it opens. When you switch to another app, the
+session stays open for one minute. Come back inside that minute and Latch stays
+open. Come back later, or leave it in the background for a minute, and it asks
+for the phone lock again. Screenshots are blocked, and the recents preview is
+blank.
 
 The **Power** card has **Reboot** and **Shut down**. Both ask for a confirmation,
 then the phone lock. After a reboot, the app shows `Rebooting…` and polls again
 after about 45 seconds. After a shutdown, the app stays in an expected offline
 state and does not show a network error.
+
+## Tailscale on the phone
+
+Latch uses the Tailscale app on the phone. If it is not installed, open
+**Settings** in Latch and press **Get Tailscale**. Install it, then log in to
+the same tailnet as the laptop.
+
+No other app can reach the daemon: the phone sends its requests through the
+tailnet address, and the daemon stays on loopback.
 
 ## API
 
@@ -150,6 +191,100 @@ npx jest
 npx expo export --platform android
 ```
 
+## The laptop app (Linux Mint)
+
+`desktop/` holds one window for the laptop. It sets up the host for a person
+who does not use a terminal, then shows the address and the token to type into
+the phone.
+
+- It copies the daemon files, makes the token, and starts the service.
+- One password prompt installs the boot service, the LightDM auto-login and the
+  polkit rule.
+- It shows **Latch is running**, the **Address** and the **Token**, each with a
+  **Copy** button.
+- It shows **Get Tailscale** when Tailscale is not installed, and asks you to
+  log in when it is not signed in.
+
+The window is a Tauri v2 app: a Rust backend and a React page in the system web
+view. On Linux the web view is WebKitGTK; Windows uses WebView2 and macOS uses
+WKWebView. No browser is bundled.
+
+The window uses the Tailscale you install on the laptop. It reads
+`tailscale status --json` and never changes your Tailscale settings.
+
+- Latch looks for the `tailscale` command on `PATH`, then in the usual install
+  folders of the OS. A window opened from the menu still finds it.
+- It names your OS, like **Linux Mint 22.3**, **macOS** or **Windows**.
+- When the command is not on the machine, the window shows the install command
+  for that OS (`curl -fsSL https://tailscale.com/install.sh | sh` on most Linux,
+  `sudo pacman -S tailscale` on Arch, `brew install tailscale` on macOS,
+  `winget install Tailscale.Tailscale` on Windows) and a **Get Tailscale**
+  button that opens the download page for that OS.
+- A **Help with setup** card lists the steps until Latch is ready.
+- When Tailscale is off or not signed in, the window tells you to open it and
+  log in.
+- **Finish setup** installs the service, then runs
+  `sudo tailscale serve --bg --https=443 http://127.0.0.1:8765` as root.
+- The `.deb` needs the `tailscale` package, so a person cannot install Latch
+  without it.
+
+| Path                              | What it is                              |
+| --------------------------------- | --------------------------------------- |
+| `desktop/src/`                    | React page, Tailwind styles, Lucide icons |
+| `desktop/src-tauri/src/backend.rs` | Files, service, Tailscale scan, OS helper, GitHub check |
+| `desktop/src-tauri/src/commands.rs`| The three typed commands the page calls |
+| `desktop/latch-setup-root`        | Root helper, run through `pkexec`       |
+
+The page sends one command and gets one full snapshot back. There are no
+per-tick events, so the window stays quiet when nothing changes.
+
+To work on the window, install the build dependencies once, then run it in
+development:
+
+```bash
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+  libayatana-appindicator3-dev libxdo-dev
+cd desktop && npm install && npm run tauri dev
+```
+
+`latch-setup --self-test` prints the version, channel, state and whether the
+token is set, without opening a window.
+
+Build the package:
+
+```bash
+./scripts/build-local-desktop.sh -v 1.2.2 -deb
+```
+
+`-v` sets the version; with no option it uses `app/app.json`. `-deb` builds the
+Debian package only. With no target the script builds every target this machine
+can build. Debian is the only target for now; Windows comes later, so a new
+target goes in the `targets` list and a `build_<target>` function.
+
+A local build is **beta**: the file name is `Latch-v1.2.2-beta-desktop.deb`, and
+the window shows `Latch 1.2.2` with a **BETA** mark. A beta build never asks
+GitHub for a release.
+
+Add `--stable` to build a stable package instead:
+
+```bash
+./scripts/build-local-desktop.sh -v 1.2.2 --stable -deb
+```
+
+A stable package asks GitHub once a day for the newest official release. When a
+newer version is out, the window shows **Version 1.2.3 is ready** and a **Get the
+update** button, which opens the download. The answer is cached in
+`~/.cache/latch/update-check.json`, so it asks once a day, not on every open.
+
+That writes `Latch-v1.2.2-desktop.deb`. Double click the file to install it, then
+open **Latch** from the menu. The same window shows the state of the host, so a
+person can open it again to read the address and token.
+
+`desktop/build-deb.sh <version>` is the lower-level script. It runs
+`tauri build` with the bundle turned off, then stages the binary, the daemon,
+the root helper and the menu entry into one package. The release workflow calls
+it directly and names its file `Latch-<version>-desktop.deb`.
+
 ## Build the APK again
 
 You need JDK 17 and the Android SDK. This machine has them at
@@ -164,7 +299,17 @@ The `-v` option sets the tag in the file name. Write `1.2.2`, not `v1.2.2`: the
 script adds the `v`. A local build keeps that `-v<version>` tag and the `beta`
 mark in its name, for example `Latch-v1.2.2-beta-release.apk`, so you can tell it
 apart from a release that GitHub Actions built. With no option, the script uses
-the version in `app/app.json`. The raw Gradle output stays in
+the version in `app/app.json`.
+
+Add `--stable` to build a stable APK instead:
+
+```bash
+./scripts/build-local-apk.sh -v 1.2.2 --stable
+```
+
+A stable APK is named `Latch-v1.2.2-release.apk`, has no Beta mark, and looks
+for the official release once a day. That is the local way to try the update
+prompt. A beta APK never asks GitHub. The raw Gradle output stays in
 `app/android/app/build/outputs/apk/release/app-release.apk`.
 
 The option also writes the version and a new `versionCode` into `app/app.json`
@@ -187,9 +332,10 @@ git push origin v1.2.1
 ```
 
 `.github/workflows/release.yml` installs the app dependencies, builds the APK
-on Ubuntu, and attaches `Latch-1.2.1-release.apk` to the GitHub release for that
-tag. You can also start the workflow by hand from the Actions tab; it then
-keeps the APK as a run artifact and makes no release.
+on Ubuntu, and attaches `Latch-1.2.1-release.apk` and
+`Latch-1.2.1-desktop.deb` to the GitHub release for that tag. You can also
+start the workflow by hand from the Actions tab; it then keeps both files as run
+artifacts and makes no release.
 
 On a tag the workflow writes the tag version into `app/app.json` before the
 build, the same way the local script does. A manual run uses the version that is

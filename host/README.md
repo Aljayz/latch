@@ -10,8 +10,8 @@ Tailscale Serve can reach it.
 | GET    | `/health` | none   | Liveness, session type, lock support       |
 | GET    | `/status` | bearer | Battery sysfs values, screensaver state    |
 | GET    | `/time`   | bearer | Screensaver active seconds                 |
-| POST   | `/lock`   | bearer | Locks the Cinnamon session                 |
-| POST   | `/unlock` | bearer | Unlocks it; 403 when disabled, 429 when too soon |
+| POST   | `/lock`   | bearer | Locks the session; 503 `no-session` before login |
+| POST   | `/unlock` | bearer | Unlocks it; 403 when disabled, 429 when too soon, 503 before login |
 | POST   | `/reboot` | bearer | Queues `systemctl reboot`; 202 Accepted           |
 | POST   | `/shutdown` | bearer | Queues `systemctl poweroff`; 202 Accepted       |
 
@@ -19,7 +19,8 @@ Tailscale Serve can reach it.
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp battery.py screensaver.py power.py app.py ~/.local/share/latchd/
+cp battery.py screensaver.py session.py bootlock.py power.py app.py \
+  ~/.local/share/latchd/
 cp env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \
@@ -34,6 +35,36 @@ XDG_SESSION_TYPE=x11 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus \
   DISPLAY=:0 python3 app.py
 ```
 
+### Start at boot, before login
+
+The system unit runs the daemon as your user from boot. It does not depend on
+the desktop session, and it needs no Linger:
+
+```bash
+sudo cp systemd/latchd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now latchd.service
+```
+
+Auto-login for LightDM:
+
+```bash
+sudo cp lightdm/50-latch-autologin.conf /etc/lightdm/lightdm.conf.d/
+```
+
+Edit the user name and home path in both files first. After auto-login, the
+daemon locks the screen once per boot (`LATCH_LOCK_AT_LOGIN=1`). The marker is
+`~/.local/state/latchd/boot-id`, so a restart of the daemon does not lock a
+screen that you are using.
+
+`session.py` finds the session with `loginctl` and caches it for 2 seconds.
+Lock and unlock ask logind first and Cinnamon second. The lock state is read
+from `LockedHint` (only when it says yes) or from the Cinnamon query. When
+neither answers, `/status` returns `active: null`, never a guess.
+
+`systemd/latchd-user.service` is the old desktop-session unit. Use it only to
+roll back.
+
 Then, in another shell:
 
 ```bash
@@ -46,8 +77,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/reboot
 curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/shutdown
 ```
 
-`/unlock` tries `cinnamon-screensaver-command --deactivate`, then
-`loginctl unlock-session`. It never uses `--exit`, because that stops the
+`/unlock` tries `loginctl unlock-session`, then
+`cinnamon-screensaver-command --deactivate`. It never uses `--exit`, because that stops the
 screensaver daemon and breaks later locks. Set `LATCH_ALLOW_UNLOCK=0` in the
 env file to turn remote unlock off. The daemon allows one unlock every 2
 seconds and logs each attempt.
@@ -59,8 +90,10 @@ while an upgrade holds one. Set `LATCH_ALLOW_POWER=0` to turn both off.
 
 ## Allow power actions with polkit
 
-The user service has `NoNewPrivileges=true`, so `sudo` cannot raise its rights.
-Polkit is the way to allow the action, and it works over D-Bus:
+The unit has `NoNewPrivileges=true`, so `sudo` cannot raise its rights. Polkit
+is the way to allow the action, and it works over D-Bus. The rule also allows
+`lock-sessions` and `unlock-sessions`, because the daemon starts as a system
+service and is not part of your desktop session:
 
 ```bash
 sudo cp polkit/10-latch-power.rules /etc/polkit-1/rules.d/

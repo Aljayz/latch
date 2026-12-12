@@ -18,6 +18,8 @@ class FakeScreen:
     def query(self):
         if self.fail:
             raise self.fail
+        if self.session == "none":
+            return {"active": None, "unknown": True, "source": "none", "raw": "no session"}
         return {"active": self.locked, "raw": "Screensaver is active"}
 
     def time(self):
@@ -73,6 +75,57 @@ def request(port, method, path, token=None):
     body = json.loads(response.read())
     conn.close()
     return response.status, body
+
+
+def test_health_without_a_session():
+    server, port = start(FakeScreen(session="none"))
+    try:
+        status, body = request(port, "GET", "/health")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["sessionType"] == "none"
+    assert body["lockSupported"] is False
+    assert body["loginScreen"] is True
+
+
+def test_status_without_a_session_reports_unknown():
+    server, port = start(FakeScreen(session="none"))
+    try:
+        status, body = request(port, "GET", "/status", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["screen"]["supported"] is False
+    assert body["screen"]["active"] is None
+
+
+def test_lock_without_a_session_is_503():
+    server, port = start(FakeScreen(session="none"))
+    try:
+        status, body = request(port, "POST", "/lock", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 503
+    assert body["code"] == "no-session"
+
+
+def test_unlock_without_a_session_is_503():
+    server, port = start(FakeScreen(session="none"))
+    try:
+        status, body = request(port, "POST", "/unlock", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 503
+    assert body["code"] == "no-session"
 
 
 def test_health_is_open_and_reports_x11():
