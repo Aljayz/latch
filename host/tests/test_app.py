@@ -58,6 +58,37 @@ class FakeTuning:
         return {"available": False}
 
 
+class FakeMedia:
+    def capabilities(self):
+        return {"supported": True, "installed": True, "available": True, "reason": None}
+
+    def status(self):
+        return {"available": True, "volume": {"level": 50}}
+
+    def apply(self, action, value=None):
+        return {"available": True, "action": action, "value": value}
+
+
+class FakeSchedule:
+    def __init__(self):
+        self.items = []
+
+    def status(self):
+        return {"supported": True, "items": self.items}
+
+    def create(self, action, minutes, force=False):
+        if not isinstance(minutes, int) or minutes <= 0:
+            raise app.schedule_module.ScheduleError("minutes must be 1 to 1440")
+        item = {"id": "abc123", "action": action, "force": force, "inSeconds": minutes * 60}
+        self.items.append(item)
+        return item
+
+    def cancel(self, entry_id=None):
+        before = len(self.items)
+        self.items = [] if entry_id is None else [i for i in self.items if i["id"] != entry_id]
+        return {"cancelled": before - len(self.items)}
+
+
 class FakePower:
     def __init__(self, allowed=True):
         self.allowed = allowed
@@ -71,22 +102,35 @@ class FakePower:
         return f"systemctl {'-i ' if force else ''}{action}"
 
 
-def start(screen, token="s3cret", allow_unlock=None, power=None, allow_power=None):
+def start(
+    screen,
+    token="s3cret",
+    allow_unlock=None,
+    power=None,
+    allow_power=None,
+    media=None,
+    schedule=None,
+):
     service = app.HostService(token, battery_reader=lambda: {
         "present": True, "battery": "BAT0", "capacity": 87,
         "status": "Discharging", "watts": 15.13,
     },         screen=screen, allow_unlock=allow_unlock, power=power or FakePower(),
-        allow_power=allow_power, tuning=FakeTuning())
+        allow_power=allow_power, tuning=FakeTuning(), media=media or FakeMedia(),
+        schedule=schedule or FakeSchedule())
     server = app.make_server("127.0.0.1", 0, service)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, server.server_address[1]
 
 
-def request(port, method, path, token=None):
+def request(port, method, path, token=None, body=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    conn.request(method, path, headers=headers)
+    payload = None
+    if body is not None:
+        payload = json.dumps(body)
+        headers["Content-Type"] = "application/json"
+    conn.request(method, path, body=payload, headers=headers)
     response = conn.getresponse()
     body = json.loads(response.read())
     conn.close()
@@ -381,6 +425,98 @@ def test_power_is_rate_limited(monkeypatch):
     assert status == 429
     assert body["code"] == "rate_limited"
     assert power.scheduled == [("reboot", False)]
+
+
+def test_health_reports_the_media_capability():
+    server, port = start(FakeScreen())
+    try:
+        status, body = request(port, "GET", "/health")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["media"]["available"] is True
+
+
+def test_media_needs_the_token_and_accepts_one_action():
+    server, port = start(FakeScreen())
+    try:
+        assert request(port, "GET", "/media")[0] == 401
+        status, body = request(
+            port, "POST", "/media", token="s3cret", body={"action": "playpause"}
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["action"] == "playpause"
+
+
+def test_schedule_create_and_cancel(monkeypatch):
+    monkeypatch.setattr(app, "POWER_COOLDOWN", 0.0)
+    schedule = FakeSchedule()
+    server, port = start(FakeScreen(), schedule=schedule)
+    try:
+        assert request(port, "POST", "/schedule")[0] == 401
+        status, body = request(
+            port,
+            "POST",
+            "/schedule",
+            token="s3cret",
+            body={"action": "shutdown", "minutes": 30},
+        )
+        assert status == 201
+        assert body["id"] == "abc123"
+        status, body = request(port, "GET", "/schedule", token="s3cret")
+        assert len(body["items"]) == 1
+        status, body = request(port, "POST", "/schedule/cancel", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["cancelled"] == 1
+    assert schedule.items == []
+
+
+def test_schedule_is_refused_when_power_is_off():
+    schedule = FakeSchedule()
+    server, port = start(FakeScreen(), allow_power=False, schedule=schedule)
+    try:
+        status, body = request(
+            port,
+            "POST",
+            "/schedule",
+            token="s3cret",
+            body={"action": "reboot", "minutes": 10},
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 403
+    assert body["code"] == "power-disabled"
+    assert schedule.items == []
+
+
+def test_schedule_maps_a_bad_minute_count_to_400():
+    server, port = start(FakeScreen())
+    try:
+        status, body = request(
+            port,
+            "POST",
+            "/schedule",
+            token="s3cret",
+            body={"action": "reboot", "minutes": 0},
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 400
+    assert body["code"] == "invalid"
 
 
 def test_unknown_route_is_404():

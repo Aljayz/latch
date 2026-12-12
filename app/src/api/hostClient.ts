@@ -1,5 +1,15 @@
 import { isTailnetAvailable, readStatus, requestOverTailnet } from '../network/tailnetNode';
-import type { Health, HostConfig, HostStatus, TuningAction, TuningStatus } from '../types';
+import type {
+  Health,
+  HostConfig,
+  HostStatus,
+  MediaAction,
+  MediaStatus,
+  ScheduleStatus,
+  ScheduledPower,
+  TuningAction,
+  TuningStatus,
+} from '../types';
 
 export type LatchErrorCode =
   | 'unauthorized'
@@ -7,6 +17,9 @@ export type LatchErrorCode =
   | 'screensaver'
   | 'tuning'
   | 'tuning-unavailable'
+  | 'media'
+  | 'media-unavailable'
+  | 'schedule'
   | 'unlock-disabled'
   | 'power-disabled'
   | 'not-authorized'
@@ -133,16 +146,21 @@ async function request<T>(
     throw new LatchError('rate-limited', 'An action was just sent. Wait a moment.', 429);
   }
   if (status === 503) {
-    // A 503 is not always the screensaver. Tuning has its own codes, and the
-    // host message says what to fix.
+    // A 503 is not always the screensaver. Tuning and media have their own
+    // codes, and the host message says what to fix.
+    const mediaPath = path.startsWith('/media');
     const code =
       body.code === 'wayland'
         ? 'wayland'
         : body.code === 'unavailable'
-          ? 'tuning-unavailable'
+          ? mediaPath
+            ? 'media-unavailable'
+            : 'tuning-unavailable'
           : body.code === 'tuning'
             ? 'tuning'
-            : 'screensaver';
+            : body.code === 'media'
+              ? 'media'
+              : 'screensaver';
     throw new LatchError(code, String(body.error ?? 'The host refused the request.'), 503);
   }
   if (status < 200 || status >= 300) {
@@ -206,6 +224,48 @@ export function applyTuning(
   });
 }
 
+export function fetchMedia(config: HostConfig): Promise<MediaStatus> {
+  return request<MediaStatus>(config, '/media');
+}
+
+/** One allowlisted media command. The host checks the value again. */
+export function applyMedia(
+  config: HostConfig,
+  action: MediaAction,
+  value?: string | number | boolean,
+): Promise<MediaStatus> {
+  return request<MediaStatus>(config, '/media', {
+    method: 'POST',
+    body: value === undefined ? { action } : { action, value },
+  });
+}
+
+export function fetchSchedule(config: HostConfig): Promise<ScheduleStatus> {
+  return request<ScheduleStatus>(config, '/schedule');
+}
+
+export function schedulePower(
+  config: HostConfig,
+  action: 'reboot' | 'shutdown',
+  minutes: number,
+): Promise<ScheduledPower> {
+  return request<ScheduledPower>(config, '/schedule', {
+    method: 'POST',
+    body: { action, minutes },
+  });
+}
+
+/** Cancel one scheduled action, or every one when no id is given. */
+export function cancelScheduledPower(
+  config: HostConfig,
+  id?: string,
+): Promise<{ cancelled: number }> {
+  return request<{ cancelled: number }>(config, '/schedule/cancel', {
+    method: 'POST',
+    body: id === undefined ? {} : { id },
+  });
+}
+
 export function describeError(error: unknown): string {
   if (error instanceof LatchError) {
     switch (error.code) {
@@ -218,6 +278,12 @@ export function describeError(error: unknown): string {
       case 'tuning':
         return error.message;
       case 'tuning-unavailable':
+        return error.message;
+      case 'media':
+        return error.message;
+      case 'media-unavailable':
+        return error.message;
+      case 'schedule':
         return error.message;
       case 'unlock-disabled':
         return 'Remote unlock is turned off on this host. Set LATCH_ALLOW_UNLOCK=1 in its env file and restart latchd.';

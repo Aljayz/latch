@@ -2,8 +2,9 @@
 
 Latch lets your Android phone check and control your Linux Mint laptop over
 Tailscale. You can read the battery, see if the screen is locked, lock the
-screen, unlock it again, and reboot or shut the machine down. Every sensitive
-action needs the phone lock first.
+screen, unlock it again, play or pause media and set the volume, and reboot or
+shut the machine down, now or at a time you pick. Every sensitive action needs
+the phone lock first.
 
 ## How it fits together
 
@@ -29,6 +30,8 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/battery.py`                    | Reads `/sys/class/power_supply/BAT*`            |
 | `host/screensaver.py`                | Calls `cinnamon-screensaver-command` on D-Bus   |
 | `host/power.py`                      | Queues `systemctl reboot` and `poweroff`        |
+| `host/schedule.py`                   | Runs a reboot or power off at a later time      |
+| `host/media.py`                      | `playerctl`, `wpctl` and `pactl` controls       |
 | `host/polkit/10-latch-power.rules`   | Lets the desktop user run the power actions     |
 | `host/app.py`                        | HTTP API on `127.0.0.1:8765`                    |
 | `host/tailscale/policy.hujson`       | Tag, grant and policy tests                     |
@@ -45,7 +48,8 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
 cp host/battery.py host/screensaver.py host/session.py host/bootlock.py \
-  host/power.py host/app.py ~/.local/share/latchd/
+  host/power.py host/tuning.py host/media.py host/schedule.py host/app.py \
+  ~/.local/share/latchd/
 cp host/env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \
@@ -152,6 +156,15 @@ then the phone lock. After a reboot, the app shows `Rebooting…` and polls agai
 after about 45 seconds. After a shutdown, the app stays in an expected offline
 state and does not show a network error.
 
+**Scheduled power** queues a reboot or a power off for 15 minutes to 2 hours
+from now. The timer runs on the laptop, so the phone can close. A waiting
+schedule is listed with its time and a cancel button.
+
+The **Media** card shows the track that plays, with play or pause, previous and
+next. It also shows and sets the output volume, and mutes it. Playback needs
+`playerctl` on the laptop (`sudo apt install playerctl`). The volume works with
+the PipeWire or PulseAudio tools that Mint already has.
+
 ## Tailscale on the phone
 
 Latch uses the Tailscale app on the phone. If it is not installed, open
@@ -172,6 +185,11 @@ tailnet address, and the daemon stays on loopback.
 | POST   | `/unlock` | bearer | Unlocks the session; 403 when turned off, 429 when too soon |
 | POST   | `/reboot` | bearer | Queues a reboot; 202 Accepted                |
 | POST   | `/shutdown` | bearer | Queues a power off; 202 Accepted          |
+| GET    | `/media`  | bearer | Player, track and output volume             |
+| POST   | `/media`  | bearer | One allowlisted player or volume command    |
+| GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting    |
+| POST   | `/schedule` | bearer | Queues one; body `{"action", "minutes"}`  |
+| POST   | `/schedule/cancel` | bearer | Cancels one by `id`, or all without one |
 
 Add `?force=1` to `/reboot` or `/shutdown` to ignore inhibitors.
 

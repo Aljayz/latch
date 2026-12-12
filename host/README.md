@@ -16,6 +16,38 @@ Tailscale Serve can reach it.
 | POST   | `/shutdown` | bearer | Queues `systemctl poweroff`; 202 Accepted       |
 | GET    | `/tuning` | bearer | Boreas state: mode, temps, fans, light, limit |
 | POST   | `/tuning` | bearer | One allowlisted Boreas command, JSON body       |
+| GET    | `/media` | bearer | Player, track and output volume                 |
+| POST   | `/media` | bearer | One allowlisted player or volume command        |
+| GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting     |
+| POST   | `/schedule` | bearer | Queues one, JSON body `action` and `minutes` |
+| POST   | `/schedule/cancel` | bearer | Cancels one by `id`, or all when no id |
+
+## Media and volume
+
+`media.py` sends fixed commands, one per tap. Playback goes through
+`playerctl` (MPRIS over the session bus). The output volume goes through
+`wpctl`, or `pactl` when only the PulseAudio tools are there. Each value is
+checked first: the volume must be a whole number from 0 to 100.
+
+Neither tool is required. `/media` says which half works:
+
+```json
+{"supported": true, "installed": true, "available": true, "reason": null,
+ "capabilities": {"playback": true, "volume": true},
+ "playback": {"available": true, "player": "spotify", "status": "Playing"},
+ "volume": {"available": true, "level": 60, "muted": false}}
+```
+
+Install `playerctl` for the buttons: `sudo apt install playerctl`. Without it
+`capabilities.playback` is false and `/media` still reports the volume.
+
+## Scheduled power
+
+`schedule.py` queues a reboot or a power off for later. `${LATCH_STATE_DIR:-~/.local/state/latchd}`
+keeps the list in `schedule.json`, so a restart of the daemon does not forget
+it, and one timer waits for the first entry. It needs the same polkit right as
+the power buttons, and `LATCH_ALLOW_POWER=0` turns it off too. A schedule waits
+1 to 1440 minutes; up to five can wait at once.
 
 ## Tuning with Boreas
 
@@ -51,8 +83,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp battery.py screensaver.py session.py bootlock.py power.py tuning.py app.py \
-  ~/.local/share/latchd/
+cp battery.py screensaver.py session.py bootlock.py power.py tuning.py \
+  media.py schedule.py app.py ~/.local/share/latchd/
 cp env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \

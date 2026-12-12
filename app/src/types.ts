@@ -81,6 +81,59 @@ export type TuningStatus = {
 
 export type TuningAction = 'mode' | 'keyboard' | 'charge' | 'cpuTemp' | 'gpu';
 
+export type MediaCapability = {
+  supported: boolean;
+  installed: boolean;
+  available: boolean;
+  reason: string | null;
+};
+
+export type MediaPlayback = {
+  available: boolean;
+  reason: string | null;
+  player: string | null;
+  status: string | null;
+  artist: string | null;
+  title: string | null;
+  album: string | null;
+};
+
+export type MediaVolume = {
+  available: boolean;
+  reason: string | null;
+  level: number | null;
+  muted: boolean | null;
+};
+
+export type MediaStatus = MediaCapability & {
+  capabilities: { playback: boolean; volume: boolean };
+  playback: MediaPlayback;
+  volume: MediaVolume;
+};
+
+export type MediaAction =
+  | 'playpause'
+  | 'play'
+  | 'pause'
+  | 'next'
+  | 'previous'
+  | 'stop'
+  | 'volume'
+  | 'mute';
+
+export type ScheduledPower = {
+  id: string;
+  action: 'reboot' | 'shutdown';
+  force: boolean;
+  at: string;
+  inSeconds: number;
+};
+
+export type ScheduleStatus = {
+  supported: boolean;
+  items: ScheduledPower[];
+};
+
 export type Health = {
   ok: boolean;
   service: string;
@@ -90,5 +143,6 @@ export type Health = {
   unlockEnabled?: boolean;
   powerEnabled?: boolean;
   boreas?: BoreasCapability | null;
+  media?: MediaCapability | null;
   warning?: string;
 };

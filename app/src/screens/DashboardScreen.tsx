@@ -31,7 +31,9 @@ import { ActionButton } from '../components/ActionButton';
 import { BatteryGauge } from '../components/BatteryGauge';
 import { Card } from '../components/Card';
 import { ConnectionPill } from '../components/ConnectionPill';
+import { MediaCard } from '../components/MediaCard';
 import { ModeChip } from '../components/ModeChip';
+import { ScheduleCard } from '../components/ScheduleCard';
 import { StatCell } from '../components/StatCell';
 import { useTailnetStatus } from '../network/tailnetStatus';
 import { requireDeviceUnlock } from '../security/deviceAuth';
@@ -392,6 +394,8 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         )}
       </View>
 
+      <MediaCard config={config} />
+
       <Card className="mt-4">
         <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">Power</Text>
         <Text className="mt-2 text-xs text-fog-400">
@@ -420,6 +424,8 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
           </View>
         </View>
       </Card>
+
+      <ScheduleCard config={config} />
 
       <View className="mt-4 flex-row items-center justify-between">
         <Text className="text-xs text-fog-500">Updated {formatTime(updatedAt)}</Text>

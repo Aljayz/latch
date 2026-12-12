@@ -1,4 +1,15 @@
-import { applyTuning, describeError, fetchStatus, LatchError, lockHost } from '../api/hostClient';
+import {
+  applyMedia,
+  applyTuning,
+  cancelScheduledPower,
+  describeError,
+  fetchMedia,
+  fetchSchedule,
+  fetchStatus,
+  LatchError,
+  lockHost,
+  schedulePower,
+} from '../api/hostClient';
 import type { HostConfig } from '../types';
 
 const config: HostConfig = {
@@ -127,6 +138,98 @@ test('maps an unavailable tuning host to its own error', async () => {
 
   expect((error as LatchError).code).toBe('tuning-unavailable');
   expect(describeError(error)).toBe('Boreas is not installed on this host.');
+});
+
+const mediaBody = {
+  available: true,
+  supported: true,
+  installed: true,
+  reason: null,
+  capabilities: { playback: true, volume: true },
+  playback: { available: true, reason: null, player: 'spotify', status: 'Playing' },
+  volume: { available: true, reason: null, level: 60, muted: false },
+};
+
+test('GET /media parses the player and the volume', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(mockResponse(200, mediaBody));
+
+  const media = await fetchMedia(config);
+
+  expect(globalThis.fetch).toHaveBeenCalledWith(
+    'https://mint.tailnet.ts.net/media',
+    expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer abc123' }),
+    }),
+  );
+  expect(media.volume.level).toBe(60);
+  expect(media.playback.status).toBe('Playing');
+});
+
+test('POST /media sends one action and its value', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(mockResponse(200, mediaBody));
+
+  await applyMedia(config, 'volume', 75);
+
+  expect(globalThis.fetch).toHaveBeenCalledWith(
+    'https://mint.tailnet.ts.net/media',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ action: 'volume', value: 75 }),
+    }),
+  );
+});
+
+test('maps a media 503 to its own error, not the screensaver', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(503, { error: 'No volume tool is installed on this host.', code: 'unavailable' }),
+  );
+
+  const error = await applyMedia(config, 'volume', 50).catch((err: LatchError) => err);
+
+  expect((error as LatchError).code).toBe('media-unavailable');
+  expect(describeError(error)).toBe('No volume tool is installed on this host.');
+});
+
+test('POST /schedule sends the action and the wait', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(201, {
+      id: 'abc123',
+      action: 'shutdown',
+      force: false,
+      at: '2026-12-12T22:30:00+08:00',
+      inSeconds: 1800,
+    }),
+  );
+
+  const item = await schedulePower(config, 'shutdown', 30);
+
+  expect(item.id).toBe('abc123');
+  expect(globalThis.fetch).toHaveBeenCalledWith(
+    'https://mint.tailnet.ts.net/schedule',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ action: 'shutdown', minutes: 30 }),
+    }),
+  );
+});
+
+test('GET /schedule lists the waiting actions', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(200, { supported: true, items: [{ id: 'abc123' }] }),
+  );
+
+  await expect(fetchSchedule(config)).resolves.toMatchObject({ items: [{ id: 'abc123' }] });
+});
+
+test('POST /schedule/cancel names one id', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(mockResponse(200, { cancelled: 1 }));
+
+  await cancelScheduledPower(config, 'abc123');
+
+  expect(globalThis.fetch).toHaveBeenCalledWith(
+    'https://mint.tailnet.ts.net/schedule/cancel',
+    expect.objectContaining({ body: JSON.stringify({ id: 'abc123' }) }),
+  );
 });
 
 test('maps a failed fetch to a network error', async () => {

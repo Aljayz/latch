@@ -20,12 +20,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import bootlock
+import media as media_module
 import power as power_module
+import schedule as schedule_module
 import screensaver
 import tuning as tuning_module
 from battery import read_battery
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 UNLOCK_COOLDOWN = float(os.environ.get("LATCH_UNLOCK_COOLDOWN", "2"))
 POWER_COOLDOWN = float(os.environ.get("LATCH_POWER_COOLDOWN", "5"))
 DEFAULT_ENV_FILE = Path.home() / ".config/host-control/env"
@@ -74,12 +76,16 @@ class HostService:
         power=power_module,
         allow_power: bool | None = None,
         tuning=tuning_module,
+        media=media_module,
+        schedule=schedule_module,
     ) -> None:
         self.token = token
         self.battery_reader = battery_reader
         self.screen = screen
         self.power = power
         self.tuning = tuning
+        self.media = media
+        self.schedule = schedule
         if allow_unlock is None:
             allow_unlock = _flag("LATCH_ALLOW_UNLOCK")
         if allow_power is None:
@@ -118,6 +124,9 @@ class HostService:
         caps = self.boreas()
         if caps is not None:
             body["boreas"] = caps
+        sound = self.media_capabilities()
+        if sound is not None:
+            body["media"] = sound
         if wayland:
             body["warning"] = "cinnamon-screensaver is disabled in wayland sessions"
         return 200, body
@@ -265,6 +274,66 @@ class HostService:
             status = 400 if exc.code == "invalid" else 503
             return status, {"error": str(exc), "code": exc.code}
 
+    def media_capabilities(self) -> dict | None:
+        """The media capability for the handshake, or None if the module is old."""
+        check = getattr(self.media, "capabilities", None)
+        if check is None:
+            return None
+        try:
+            return check()
+        except Exception:  # pragma: no cover - defensive
+            return None
+
+    def media_status(self) -> tuple[int, dict]:
+        try:
+            return 200, self.media.status()
+        except media_module.MediaError as exc:
+            return 503, {"error": str(exc), "code": exc.code}
+
+    def media_apply(self, payload: dict) -> tuple[int, dict]:
+        action = payload.get("action")
+        if not isinstance(action, str):
+            return 400, {"error": "action must be a string", "code": "invalid"}
+        try:
+            return 200, self.media.apply(action, payload.get("value"))
+        except media_module.MediaError as exc:
+            status = 400 if exc.code == "invalid" else 503
+            return status, {"error": str(exc), "code": exc.code}
+
+    def schedule_status(self) -> tuple[int, dict]:
+        return 200, self.schedule.status()
+
+    def schedule_create(self, payload: dict) -> tuple[int, dict]:
+        """Queue a reboot or shutdown for later; it needs the same right as now."""
+        if not self.allow_power:
+            return 403, {
+                "error": "remote power control is turned off on this host",
+                "code": "power-disabled",
+            }
+        now = time.monotonic()
+        if now - self._last_power < POWER_COOLDOWN:
+            return 429, {"error": "a power action was just sent", "code": "rate_limited"}
+        try:
+            item = self.schedule.create(
+                payload.get("action"),
+                payload.get("minutes"),
+                bool(payload.get("force")),
+            )
+        except schedule_module.ScheduleError as exc:
+            return 400, {"error": str(exc), "code": exc.code}
+        self._last_power = now
+        log.warning("power scheduled: %s in %ss", item["action"], item["inSeconds"])
+        return 201, item
+
+    def schedule_cancel(self, payload: dict) -> tuple[int, dict]:
+        entry_id = payload.get("id")
+        if entry_id is not None and not isinstance(entry_id, str):
+            return 400, {"error": "the id must be a string", "code": "invalid"}
+        try:
+            return 200, self.schedule.cancel(entry_id)
+        except schedule_module.ScheduleError as exc:
+            return 400, {"error": str(exc), "code": exc.code}
+
 
 class LatchHandler(BaseHTTPRequestHandler):
     service: HostService
@@ -306,6 +375,14 @@ class LatchHandler(BaseHTTPRequestHandler):
             if self._require_auth():
                 self._send(*self.service.tuning_status())
             return
+        if path == "/media":
+            if self._require_auth():
+                self._send(*self.service.media_status())
+            return
+        if path == "/schedule":
+            if self._require_auth():
+                self._send(*self.service.schedule_status())
+            return
         self._send(404, {"error": "not found", "code": "not_found"})
 
     def do_POST(self) -> None:
@@ -330,7 +407,7 @@ class LatchHandler(BaseHTTPRequestHandler):
             if self._require_auth():
                 self._send(*self.service.shutdown(force))
             return
-        if path == "/tuning":
+        if path in ("/tuning", "/media", "/schedule", "/schedule/cancel"):
             if not self._require_auth():
                 return
             if len(body) > 8 * 1024:
@@ -344,7 +421,14 @@ class LatchHandler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 self._send(400, {"error": "the body must be an object", "code": "invalid"})
                 return
-            self._send(*self.service.tuning_apply(payload))
+            if path == "/tuning":
+                self._send(*self.service.tuning_apply(payload))
+            elif path == "/media":
+                self._send(*self.service.media_apply(payload))
+            elif path == "/schedule":
+                self._send(*self.service.schedule_create(payload))
+            else:
+                self._send(*self.service.schedule_cancel(payload))
             return
         self._send(404, {"error": "not found", "code": "not_found"})
 
@@ -371,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
 
     token = load_token(Path(args.env_file))
     service = HostService(token)
+    # A schedule made before the last restart still runs.
+    schedule_module.arm()
     server = make_server(args.host, args.port, service)
     # Started at boot: lock the screen once when auto-login opens a session.
     bootlock.start(screensaver.lock)
