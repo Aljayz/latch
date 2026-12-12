@@ -4,6 +4,16 @@ node_modules/
 dist/
 app/.expo/
 app/dist/
+desktop/dist/
+desktop/node_modules/
+
+# Rust / Tauri
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Local downloads and cache (Tailscale, build tools)
+desktop/vendor/
+desktop/.cache/
 
 # Generated native project (recreate with `npx expo prebuild --platform android`)
 app/android/
@@ -27,3 +37,10 @@ Latch_com.aljayz.latch_1796996756749/
 # Editor / OS
 .DS_Store
 *.swp
+
+# Desktop package output
+*.deb
+desktop/build-info
+
+# TypeScript build cache
+*.tsbuildinfo
