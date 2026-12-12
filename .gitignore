@@ -44,3 +44,10 @@ desktop/build-info
 
 # TypeScript build cache
 *.tsbuildinfo
+
+# Go / gomobile output for the mobile tailnet layer
+app/modules/latch-tailnet/android/build/
+app/modules/latch-tailnet/android/.cxx/
+app/modules/latch-tailnet/android/libs/*.aar
+app/modules/latch-tailnet/android/libs/*-sources.jar
+app/modules/latch-tailnet/android/libs/latchtailnet/
