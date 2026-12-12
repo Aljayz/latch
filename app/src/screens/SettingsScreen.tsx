@@ -228,7 +228,8 @@ export function SettingsScreen({
           </View>
           <Text className="mt-2 text-sm leading-5 text-fog-300">
             Latch runs Tailscale inside the app. You do not need the Tailscale app and you do
-            not turn on the VPN. Start the node at the bottom of this screen and sign in once.
+            not turn on the VPN. Sign in once at the bottom of this screen; after that the node
+            stays signed in and stays on when you close Latch.
           </Text>
           <Text className="mt-2 text-xs text-fog-500">
             Keep the Tailscale app off. Only one Tailscale node should run for this phone.
@@ -444,7 +445,7 @@ export function SettingsScreen({
               ~/.config/host-control/env
             </Text>
             <Text className="mt-3 text-sm leading-5 text-fog-300">
-              4. Turn Tailscale on for this phone, then save.
+              4. Sign in once in the tailnet card below, then save.
             </Text>
           </View>
         </Card>

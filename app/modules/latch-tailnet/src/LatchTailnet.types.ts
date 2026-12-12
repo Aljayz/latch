@@ -14,6 +14,10 @@ export type TailnetStatus = {
   authURL: string;
   /** The raw Tailscale state, for messages. */
   detail: string;
+  /** True when a saved sign-in exists. A start then needs no new login. */
+  signedIn: boolean;
+  /** True when the person left the node on. */
+  on: boolean;
 };
 
 /** One other machine in the tailnet, as the host picker shows it. */

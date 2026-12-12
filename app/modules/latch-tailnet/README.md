@@ -6,17 +6,33 @@ the phone node and the laptop node in your own tailnet.
 
 ## What the app can do
 
-Seven calls, and nothing else:
+These calls, and nothing else:
 
 | Call | Meaning |
 | --- | --- |
-| `startNode(hostname)` | Start the node in the app files folder, which keeps the same node. |
+| `startNode(hostname)` | Start the node in the app files folder, which keeps the same node. Also starts the foreground service. |
 | `readAuthURL()` | The Tailscale sign-in link for the first run. |
-| `readStatus()` | `disconnected`, `needs-auth` or `connected`, plus the node address. |
+| `readStatus()` | `disconnected`, `needs-auth` or `connected`, plus the node address, the saved sign-in and the on/off choice. |
 | `listPeers()` | The other machines in the tailnet: name, MagicDNS name, address, online. |
 | `httpRequest(options)` | Send one `GET` or `POST` to an allowlisted laptop path and return the status and body. |
 | `sendCommand(...)` | Send one allowlisted action to the laptop. |
-| `stopNode()` | Stop the node and keep its identity. |
+| `isSignedIn()` | True when a saved sign-in can start the node with no new login. |
+| `isNodeOn()` | True when the person left the node on. |
+| `stopNode()` | Stop the node and keep its identity. The next start needs no login. |
+| `signOut()` | Stop the node, forget the sign-in and erase the node folder. |
+
+## Staying on after the app closes
+
+The node runs in the app process, so Android would stop it when the person
+closes Latch. `TailnetService` is a foreground service that holds the process
+while the node is on, with a low-importance notification. Android starts the
+service again (`START_STICKY`) if it kills the process, and the module starts
+the node again in its `OnCreate`, so opening Latch after a kill puts the node
+back on by itself.
+
+The on/off choice and the fact of a finished sign-in live in SharedPreferences
+(`latch-tailnet`). The identity stays in `filesDir/tailnet`, so a stop, a start
+and an update all reuse one sign-in. Only `signOut()` erases it.
 
 The node is a userspace process inside the app, so the app's own `fetch`
 cannot reach the tailnet: Android knows nothing about the node. Every host call

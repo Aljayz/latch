@@ -25,6 +25,9 @@ type NativeTailnet = {
   getAuthURL(): string;
   getStatus(): string;
   listPeers(): string;
+  isSignedIn(): boolean;
+  isNodeOn(): boolean;
+  signOut(): Promise<void>;
   sendCommand(
     targetHost: string,
     port: number,
@@ -76,11 +79,13 @@ const EMPTY: TailnetStatus = {
   hostname: '',
   authURL: '',
   detail: '',
+  signedIn: false,
+  on: false,
 };
 
 /**
- * Start the node. The app files folder holds the node identity, so an app
- * update keeps the same node and does not ask for a new sign-in.
+ * Start the node. The app files folder holds the node identity, so a start
+ * after a stop reuses the same sign-in and asks for no new login.
  */
 export async function startNode(hostname: string): Promise<void> {
   await required().start(hostname);
@@ -100,6 +105,25 @@ export async function stopNode(): Promise<void> {
   await module.stop();
 }
 
+/** Stop the node and erase its identity. The next start needs a sign-in. */
+export async function signOut(): Promise<void> {
+  const module = native();
+  if (!module) {
+    return;
+  }
+  await module.signOut();
+}
+
+/** True when the saved identity can start the node with no new sign-in. */
+export function readSignedIn(): boolean {
+  return native()?.isSignedIn() ?? false;
+}
+
+/** True when the person left the node on. */
+export function readNodeOn(): boolean {
+  return native()?.isNodeOn() ?? false;
+}
+
 /** Read the node state. A broken reply reads as disconnected. */
 export function readStatus(): TailnetStatus {
   const module = native();
@@ -115,6 +139,8 @@ export function readStatus(): TailnetStatus {
       hostname: parsed.hostname ?? '',
       authURL: parsed.authURL ?? '',
       detail: parsed.detail ?? '',
+      signedIn: module.isSignedIn(),
+      on: module.isNodeOn(),
     };
   } catch {
     return EMPTY;
