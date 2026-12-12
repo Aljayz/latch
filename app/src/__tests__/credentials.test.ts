@@ -29,7 +29,12 @@ describe('normalizeBaseUrl', () => {
     );
   });
 
-  it('rejects plain http', () => {
+  it('adds https to a bare host name', () => {
+    expect(normalizeBaseUrl('mint.tailnet.ts.net')).toBe('https://mint.tailnet.ts.net');
+    expect(normalizeBaseUrl(' mint.tailnet.ts.net/ ')).toBe('https://mint.tailnet.ts.net');
+  });
+
+  it('rejects a plain http URL', () => {
     expect(() => normalizeBaseUrl('http://mint.tailnet.ts.net')).toThrow(/https/);
   });
 

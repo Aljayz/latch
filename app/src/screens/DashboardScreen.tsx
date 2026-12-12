@@ -240,15 +240,26 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
   const present = battery?.present ?? false;
   const charging = battery?.status === 'Charging';
   const locked = screen?.active === true;
-  const wayland = screen?.supported === false;
+  const wayland = screen?.sessionType === 'wayland';
+  // No desktop session yet: the laptop is at the login screen, or just booted.
+  const noSession = screen?.sessionType === 'none' || screen?.code === 'no-session';
+  const lockUnavailable = wayland || noSession;
   const draw = battery?.watts != null ? `${battery.watts.toFixed(1)} W` : '—';
 
-  const screenTitle = wayland ? 'Lock unavailable' : locked ? 'Screen locked' : 'Screen unlocked';
-  const screenHint = wayland
-    ? 'Wayland session'
-    : locked && screen?.secondsActive
-      ? `Idle for ${formatDuration(screen.secondsActive)}`
-      : `${screen?.sessionType === 'x11' ? 'X11' : (screen?.sessionType ?? '')} Cinnamon desktop`;
+  const screenTitle = noSession
+    ? 'At the login screen'
+    : wayland
+      ? 'Lock unavailable'
+      : locked
+        ? 'Screen locked'
+        : 'Screen unlocked';
+  const screenHint = noSession
+    ? 'Log in at the laptop once. Latch works after that.'
+    : wayland
+      ? 'Wayland session'
+      : locked && screen?.secondsActive
+        ? `Idle for ${formatDuration(screen.secondsActive)}`
+        : `${screen?.sessionType === 'x11' ? 'X11' : (screen?.sessionType ?? '')} Cinnamon desktop`;
 
   return (
     <ScrollView
@@ -333,7 +344,7 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         <View className="flex-row items-center justify-between">
           <View className="flex-1 flex-row items-center">
             <View className="h-10 w-10 items-center justify-center rounded-2xl bg-ink-800">
-              <Lock size={18} color={wayland ? '#F2C14E' : '#59E0B0'} />
+              <Lock size={18} color={lockUnavailable ? '#F2C14E' : '#59E0B0'} />
             </View>
             <View className="ml-3 flex-1">
               <Text className="text-base font-semibold text-fog-100">{screenTitle}</Text>
@@ -351,6 +362,11 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
             Cinnamon screen lock needs an X11 session. Switch the login session to X11 to use it.
           </Text>
         ) : null}
+        {noSession ? (
+          <Text className="mt-3 rounded-xl border border-ink-700 bg-ink-800 p-3 text-xs text-amber-400">
+            No desktop session is open. The laptop is at the login screen, or it is still starting.
+          </Text>
+        ) : null}
       </Card>
 
       <View className="mt-6">
@@ -359,7 +375,7 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
             label="Unlock screen"
             onPress={askUnlock}
             loading={unlocking}
-            disabled={wayland}
+            disabled={lockUnavailable}
             variant="ghost"
             icon={<LockOpen size={18} color="#F2F5F9" />}
           />
@@ -368,7 +384,7 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
             label="Lock screen"
             onPress={askLock}
             loading={locking}
-            disabled={wayland}
+            disabled={lockUnavailable}
             icon={<Lock size={18} color="#0A0C10" />}
           />
         )}

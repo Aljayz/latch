@@ -19,8 +19,11 @@ import { useUpdateCheck } from './src/update/useUpdateCheck';
 
 type Route = 'dashboard' | 'settings';
 
-/** Ignore an AppState flip right after a prompt finishes, so the gate cannot loop. */
-const AUTH_GRACE_MS = 1500;
+/**
+ * Keep the session for a short trip to another app. A longer trip locks the app.
+ * A system prompt can also flip AppState, but it returns in far less than a minute.
+ */
+const BACKGROUND_LOCK_MS = 60_000;
 
 export default function App() {
   const [config, setConfig] = useState<HostConfig | null>(null);
@@ -29,7 +32,8 @@ export default function App() {
   const [unlocked, setUnlocked] = useState(false);
 
   const appState = useRef<AppStateStatus>(AppState.currentState);
-  const unlockedAt = useRef(0);
+  const backgroundAt = useRef<number | null>(null);
+  const lockTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // One look at GitHub a day, and only once the app is open and unlocked.
   const update = useUpdateCheck({ enabled: ready && unlocked });
@@ -56,22 +60,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const clearLockTimer = () => {
+      if (lockTimer.current) {
+        clearTimeout(lockTimer.current);
+        lockTimer.current = null;
+      }
+    };
+
     const subscription = AppState.addEventListener('change', (next) => {
       const previous = appState.current;
       appState.current = next;
+
       if (next === 'background') {
-        setUnlocked(false);
+        backgroundAt.current = Date.now();
+        clearLockTimer();
+        // A JS timer can pause in the background, so the resume check below also runs.
+        lockTimer.current = setTimeout(() => setUnlocked(false), BACKGROUND_LOCK_MS);
         return;
       }
-      if (
-        previous === 'background' &&
-        next === 'active' &&
-        Date.now() - unlockedAt.current > AUTH_GRACE_MS
-      ) {
-        setUnlocked(false);
+
+      if (next === 'active' && previous !== 'active') {
+        const away = backgroundAt.current ? Date.now() - backgroundAt.current : 0;
+        backgroundAt.current = null;
+        clearLockTimer();
+        if (away >= BACKGROUND_LOCK_MS) {
+          setUnlocked(false);
+        }
       }
     });
-    return () => subscription.remove();
+
+    return () => {
+      clearLockTimer();
+      subscription.remove();
+    };
   }, []);
 
   const paired = Boolean(config);
@@ -87,12 +108,7 @@ export default function App() {
           </View>
         ) : !unlocked ? (
           <SafeAreaView className="flex-1" edges={['top', 'bottom']}>
-            <LockGate
-              onUnlocked={() => {
-                unlockedAt.current = Date.now();
-                setUnlocked(true);
-              }}
-            />
+            <LockGate onUnlocked={() => setUnlocked(true)} />
           </SafeAreaView>
         ) : route === 'dashboard' && config ? (
           <SafeAreaView className="flex-1" edges={['top', 'left', 'right']}>

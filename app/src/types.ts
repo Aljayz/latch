@@ -15,7 +15,10 @@ export type Battery = {
 export type ScreenState = {
   sessionType: string;
   supported: boolean;
-  active?: boolean;
+  /** null or missing when the host cannot tell, e.g. before login. */
+  active?: boolean | null;
+  unknown?: boolean;
+  source?: 'logind' | 'screensaver' | 'none' | 'wayland' | string;
   raw?: string;
   secondsActive?: number | null;
   error?: string;

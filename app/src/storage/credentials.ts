@@ -9,14 +9,20 @@ const WRITE_OPTIONS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
 };
 
-/** Trim, drop trailing slashes, and require https. Throws on a bad value. */
+/**
+ * Trim, drop trailing slashes, and require https. A value with no scheme gets
+ * `https://`, because the tailnet always serves https. Throws on a bad value.
+ */
 export function normalizeBaseUrl(input: string): string {
-  const trimmed = input.trim().replace(/\/+$/, '');
+  let trimmed = input.trim().replace(/\/+$/, '');
   if (!trimmed) {
     throw new Error('Enter your host URL.');
   }
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
   if (!trimmed.toLowerCase().startsWith('https://')) {
-    throw new Error('The host URL must start with https://');
+    throw new Error('The host URL must use https://');
   }
   try {
     const parsed = new URL(trimmed);

@@ -49,16 +49,21 @@ async function request<T>(
     }
   }
 
-  let response: Response;
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(auth ? { Authorization: `Bearer ${config.token}` } : {}),
+  };
+
+  let status: number;
+  let text: string;
   try {
-    response = await fetch(`${config.baseUrl}${path}`, {
+    const response = await fetch(`${config.baseUrl}${path}`, {
       method,
-      headers: {
-        Accept: 'application/json',
-        ...(auth ? { Authorization: `Bearer ${config.token}` } : {}),
-      },
+      headers,
       signal: controller.signal,
     });
+    status = response.status;
+    text = await response.text();
   } catch (error) {
     if ((error as Error)?.name === 'AbortError') {
       throw new LatchError('timeout', 'The host did not answer in time.');
@@ -71,12 +76,17 @@ async function request<T>(
     clearTimeout(timer);
   }
 
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  let body: Record<string, unknown> = {};
+  try {
+    body = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    body = {};
+  }
 
-  if (response.status === 401) {
+  if (status === 401) {
     throw new LatchError('unauthorized', 'The host rejected this token.', 401);
   }
-  if (response.status === 403) {
+  if (status === 403) {
     const code = body.code === 'power-disabled' ? 'power-disabled' : body.code === 'not-authorized' ? 'not-authorized' : 'unlock-disabled';
     throw new LatchError(
       code,
@@ -84,10 +94,10 @@ async function request<T>(
       403,
     );
   }
-  if (response.status === 429) {
+  if (status === 429) {
     throw new LatchError('rate-limited', 'An action was just sent. Wait a moment.', 429);
   }
-  if (response.status === 503) {
+  if (status === 503) {
     const code = body.code === 'wayland' ? 'wayland' : 'screensaver';
     throw new LatchError(
       code,
@@ -95,11 +105,11 @@ async function request<T>(
       503,
     );
   }
-  if (!response.ok) {
+  if (status < 200 || status >= 300) {
     throw new LatchError(
       'server',
-      String(body.error ?? `Host returned HTTP ${response.status}.`),
-      response.status,
+      String(body.error ?? `Host returned HTTP ${status}.`),
+      status,
     );
   }
   return body as T;
