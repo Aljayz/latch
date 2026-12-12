@@ -1,0 +1,123 @@
+# Embedded tailnet (Android)
+
+This module puts Tailscale inside the Latch phone app with `tsnet`. The phone
+needs no Tailscale app, no VPN service and no root. Traffic goes only between
+the phone node and the laptop node in your own tailnet.
+
+## What the app can do
+
+Five calls, and nothing else:
+
+| Call | Meaning |
+| --- | --- |
+| `startNode(stateDir, hostname)` | Start the node. The same `stateDir` keeps the same node. |
+| `readAuthURL()` | The Tailscale sign-in link for the first run. |
+| `readStatus()` | `disconnected`, `needs-auth` or `connected`, plus the node address. |
+| `sendCommand(...)` | Send one allowlisted action to the laptop. |
+| `stopNode()` | Stop the node and keep its identity. |
+
+The actions are `lock`, `sleep`, `reboot` and `shutdown`. A shell command can
+never pass through, because the Go layer builds the URL path from a fixed list.
+
+## Layout
+
+```
+app/modules/latch-tailnet/
+  go/                     the Go tsnet layer (one package, gomobile-ready)
+  android/                the Expo module and the AAR (libs/latchtailnet.aar)
+  src/LatchTailnet.ts     the typed TypeScript wrapper
+```
+
+## Build the AAR
+
+The AAR holds compiled Tailscale for three ABIs, so it stays out of git.
+
+```bash
+./scripts/build-tailnet-aar.sh
+```
+
+The script writes `android/libs/latchtailnet/` (about 30 MB per ABI) and does
+not keep the `.aar` itself: Gradle cannot package a local `.aar` inside a
+library module, so the script unpacks it into `classes.jar` and
+`jni/<abi>/libgojni.so` for the module. Both are ignored by git.
+
+Set `ABI=android/arm64` to build for one phone only and save time; the default
+builds arm64, arm and amd64.
+
+Needs Go 1.27 or newer, a JDK 17 (a JRE is not enough, because `gomobile` runs
+`javac`), gomobile (the script prints the pinned version when it is missing)
+and the Android NDK. `tailscale.com` is pinned to `v1.106.5` in `go/go.mod`,
+and gomobile is a tool dependency there, so `go mod tidy` keeps it.
+
+Then build the app as usual: `cd app && npx expo run:android`.
+
+## Android interface note
+
+Android denies `NETLINK_ROUTE` to an app since API 30, so Go's
+`net.Interfaces()` fails with `netlinkrib: permission denied`, and `tsnet`
+would stop at `Start`. `go/getifaddrs.go` registers a `netmon.InterfaceGetter`
+that reads the interfaces with libc `getifaddrs` instead. bionic builds
+`getifaddrs` on `ioctl(SIOCGIFCONF)`, the same path `java.net.NetworkInterface`
+uses, so the app sandbox allows it. `go/interface_android.go` registers it at
+init on Android only.
+
+## Request contract
+
+Every `sendCommand` sends `POST https://<laptop>:<port>/<action>` with:
+
+- `Authorization: Bearer <token>`
+- `X-Latch-Timestamp: <unix seconds>` — the laptop must refuse a value more than
+  30 seconds from its own clock
+- `X-Latch-Nonce: <32 hex chars>` — the laptop must refuse a repeat
+- body `{"timestamp": <unix seconds>, "nonce": "<value>"}`
+
+The phone refuses to send a request that is already stale or in the future, so
+a clock problem shows up before a request leaves the phone.
+
+## Tailnet ACL for the phone
+
+Restrict the phone node to one laptop and one port. Replace `mint-laptop` with
+your laptop name in the tailnet.
+
+```json
+{
+  // Tag the phone node, so the rule names the phone and not your account.
+  "tagOwners": {
+    "tag:latch-phone": ["autogroup:admin"]
+  },
+  "grants": [
+    {
+      "src": ["tag:latch-phone"],
+      "dst": ["mint-laptop"],
+      "ip": ["tcp:443"]
+    }
+  ],
+  "ssh": []
+}
+```
+
+Notes:
+
+- An interactive sign-in cannot add a tag. To use `tag:latch-phone`, add the
+  node with an auth key instead (`tsnet.Server.AuthKey`), or change `src` to
+  `autogroup:member` and keep the `dst` and `ip` limits.
+- Nothing else is reachable from the phone node, and the phone node exposes no
+  listener at all: it only dials out.
+- The laptop needs `tailscale serve --bg --https=443 http://127.0.0.1:8765`
+  (the existing Latch host setup) or a tsnet listener on the laptop side.
+
+## Limits you must know
+
+- **No remote unlock from the lock screen.** The phone can lock the laptop and
+  make it sleep, reboot or shut down. It cannot type the password into the
+  greeter, and this module does not pretend to. Unlock stays a local action.
+- **The laptop does not check the timestamp or the nonce yet.** `host/app.py`
+  checks a bearer token and a cooldown, and it listens on `127.0.0.1` behind
+  `tailscale serve`. The 30-second window and the nonce replay check are on the
+  phone side only until the host adds them. This is a desktop change, so it is
+  not part of the mobile work.
+- **`sleep` has no host route yet.** `host/app.py` serves `/lock`, `/unlock`,
+  `/reboot` and `/shutdown`. A `sleep` request gets HTTP 404 until the host
+  adds a `/sleep` route that maps to a fixed system call.
+- **This is Android only.** The iOS build needs its own AAR step (a framework)
+  and is not done.
