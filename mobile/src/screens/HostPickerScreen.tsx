@@ -1,4 +1,4 @@
-import { ChevronRight, Laptop, RefreshCw } from 'lucide-react-native';
+import { ArrowLeft, ChevronRight, Laptop, RefreshCw } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
@@ -11,10 +11,12 @@ const PEER_POLL_MS = 5000;
 type Props = {
   onPick: (peer: TailnetPeer) => void;
   onManual: () => void;
+  /** Set when the list was opened from Settings, so it can go back. */
+  onBack?: () => void;
 };
 
 /** The machines in the tailnet. The person taps the laptop, then types a token. */
-export function HostPickerScreen({ onPick, onManual }: Props) {
+export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
   const [peers, setPeers] = useState<TailnetPeer[]>([]);
   const [node] = useNodeStatus(3000);
   const [tick, setTick] = useState(0);
@@ -44,6 +46,17 @@ export function HostPickerScreen({ onPick, onManual }: Props) {
       className="flex-1 bg-ink-950"
       contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40 }}
     >
+      {onBack ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back to settings"
+          onPress={onBack}
+          className="mb-4 h-10 w-10 items-center justify-center rounded-2xl border border-ink-700 bg-ink-900"
+        >
+          <ArrowLeft size={18} color="#C3CBD8" />
+        </Pressable>
+      ) : null}
+
       <Text className="text-[11px] uppercase tracking-[4px] text-fog-500">Step 2 of 3</Text>
       <Text className="mt-3 text-3xl font-semibold text-fog-100">Pick your laptop</Text>
       <Text className="mt-2 text-sm leading-5 text-fog-400">

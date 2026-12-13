@@ -28,6 +28,15 @@ import { useUpdateCheck } from './src/update/useUpdateCheck';
 
 type Route = 'dashboard' | 'tuning' | 'settings' | 'hosts' | 'token';
 
+/** The host name only, so two names of the same laptop compare equal. */
+function hostOf(baseUrl: string): string {
+  return baseUrl
+    .trim()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
 /**
  * Keep the session for a short trip to another app. A longer trip locks the app.
  * A system prompt can also flip AppState, but it returns in far less than a minute.
@@ -37,7 +46,9 @@ const BACKGROUND_LOCK_MS = 60_000;
 export default function App() {
   const [config, setConfig] = useState<HostConfig | null>(null);
   // The screens stack, so the system Back button pops one screen at a time.
-  const [routes, setRoutes] = useState<Route[]>(['settings']);
+  // It starts empty: the root is the machine list until a host is saved, then
+  // the dashboard. Settings is only ever pushed, never a root.
+  const [routes, setRoutes] = useState<Route[]>([]);
   const [ready, setReady] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   // The host names its own tuning capability. Null means it has not said yet.
@@ -45,7 +56,9 @@ export default function App() {
   // The machine picked on the host list, before its token is typed.
   const [pickedHost, setPickedHost] = useState('');
 
-  const route = routes[routes.length - 1] ?? 'settings';
+  const paired = Boolean(config);
+  const rootRoute: Route = paired ? 'dashboard' : 'hosts';
+  const route = routes[routes.length - 1] ?? rootRoute;
 
   // The gate: the app stays on the tailnet sign-in screen until the embedded
   // node is connected. A build without the node, like Expo Go, skips it.
@@ -91,7 +104,8 @@ export default function App() {
         return false;
       }
       const stack = routesRef.current;
-      if (stack.length > 1) {
+      // An empty stack is a root screen, so Back leaves the app as usual.
+      if (stack.length > 0) {
         setRoutes(stack.slice(0, -1));
         return true;
       }
@@ -109,7 +123,7 @@ export default function App() {
   }, []);
 
   const pop = useCallback(() => {
-    setRoutes((stack) => (stack.length > 1 ? stack.slice(0, -1) : stack));
+    setRoutes((stack) => (stack.length > 0 ? stack.slice(0, -1) : stack));
   }, []);
 
   // A tab is a root screen. Settings opens above it, so Back returns here.
@@ -124,12 +138,18 @@ export default function App() {
     [push, reset],
   );
 
+  // A machine that is already paired needs no token, so it opens the dashboard.
   const pickHost = useCallback(
     (peer: TailnetPeer) => {
-      setPickedHost(peer.dnsName || peer.hostname);
+      const name = peer.dnsName || peer.hostname;
+      setPickedHost(name);
+      if (config && hostOf(config.baseUrl) === hostOf(name)) {
+        reset('dashboard');
+        return;
+      }
       push('token');
     },
-    [push],
+    [config, push, reset],
   );
 
   const enterHostByHand = useCallback(() => {
@@ -219,8 +239,6 @@ export default function App() {
     }
   }, [boreas, reset, route]);
 
-  const paired = Boolean(config);
-
   const screen = () => {
     if (!ready) {
       return (
@@ -238,7 +256,14 @@ export default function App() {
     }
     // Step two: the machine. Step three: its token.
     if (route === 'hosts') {
-      return <HostPickerScreen onPick={pickHost} onManual={enterHostByHand} />;
+      // Pushed from Settings, so the person can go back to the host they had.
+      return (
+        <HostPickerScreen
+          onPick={pickHost}
+          onManual={enterHostByHand}
+          onBack={routes.length > 0 ? pop : undefined}
+        />
+      );
     }
     if (route === 'token') {
       return (
@@ -253,6 +278,7 @@ export default function App() {
         />
       );
     }
+    // Signed in to the tailnet with no host saved: pick the machine first.
     if (!config) {
       return <HostPickerScreen onPick={pickHost} onManual={enterHostByHand} />;
     }
@@ -264,11 +290,18 @@ export default function App() {
             setConfig(next);
             reset('dashboard');
           }}
+          onSwitchHost={() => push('hosts')}
+          onTailnetSignedOut={() => {
+            // No authenticated screen under the sign-in gate any more.
+            setRoutes([]);
+            setBoreas(null);
+          }}
           onCancel={paired ? pop : undefined}
           onUnpaired={() => {
             setConfig(null);
             setPickedHost('');
-            reset('hosts');
+            // Back to the root: the machine list.
+            setRoutes([]);
           }}
           onCheckForUpdates={() => {
             void update.checkNow();
@@ -299,7 +332,7 @@ export default function App() {
     !unlocked ||
     !tailnetReady ||
     !config ||
-    route === 'settings' ||
+    // Settings pads itself, so it keeps the real bottom inset for its sheets.
     route === 'hosts' ||
     route === 'token';
 
