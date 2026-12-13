@@ -71,6 +71,14 @@ class LatchTailnetModule : Module() {
     }.start()
   }
 
+  /**
+   * Stop the sign-in watchdog. A node that goes off opens no page, so the poll
+   * must not run on for ten more minutes.
+   */
+  private fun cancelLoginWatch() {
+    loginWatch.set(false)
+  }
+
   override fun definition() = ModuleDefinition {
     Name("LatchTailnet")
 
@@ -135,9 +143,15 @@ class LatchTailnetModule : Module() {
     /** True when the person left the node on. */
     Function("isNodeOn") { NodeControl.wantsOn(context()) }
 
-    AsyncFunction("stop") { NodeControl.stopNode(context()) }
+    AsyncFunction("stop") {
+      cancelLoginWatch()
+      NodeControl.stopNode(context())
+    }
 
-    AsyncFunction("signOut") { NodeControl.signOut(context()) }
+    AsyncFunction("signOut") {
+      cancelLoginWatch()
+      NodeControl.signOut(context())
+    }
 
     AsyncFunction("sendCommand") { targetHost: String, port: Int, action: String, token: String, timestamp: Double, nonce: String ->
       Tailnet.sendCommand(
