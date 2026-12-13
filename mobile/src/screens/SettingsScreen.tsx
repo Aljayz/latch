@@ -34,6 +34,7 @@ import {
   type TailnetPeer,
 } from '../network/tailnetNode';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
+import { clearPhoneKey, loadPhoneKey } from '../storage/phoneKey';
 import type { HostConfig } from '../types';
 import { APP_VERSION, IS_BETA } from '../update/channel';
 
@@ -117,6 +118,23 @@ export function SettingsScreen({
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** True when this phone holds the laptop password for phone unlock. */
+  const [hasSavedLogin, setHasSavedLogin] = useState(false);
+  const [removingLogin, setRemovingLogin] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    loadPhoneKey()
+      .then((key) => {
+        if (active) {
+          setHasSavedLogin(key !== null);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const supported = isTailnetAvailable();
   const [node] = useNodeStatus();
@@ -183,6 +201,35 @@ export function SettingsScreen({
         },
       },
     ]);
+  };
+
+  /** Forget the laptop password that Phone unlock uses. It lives on this phone only. */
+  const removeSavedLogin = () => {
+    Alert.alert(
+      'Remove the saved login?',
+      'Latch forgets the laptop password on this phone. You can log in with the password again and save it later.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            setRemovingLogin(true);
+            setError(null);
+            setNotice(null);
+            try {
+              await clearPhoneKey();
+              setHasSavedLogin(false);
+              setNotice('Saved login removed from this phone.');
+            } catch {
+              setError('This phone could not remove the saved login.');
+            } finally {
+              setRemovingLogin(false);
+            }
+          },
+        },
+      ],
+    );
   };
 
   const selected = stripScheme(host);
@@ -415,6 +462,20 @@ export function SettingsScreen({
             className="mt-5 items-center py-2"
           >
             <Text className="text-sm text-rose-400">Unpair this host</Text>
+          </Pressable>
+        ) : null}
+
+        {hasSavedLogin ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Remove the saved login"
+            disabled={removingLogin}
+            onPress={removeSavedLogin}
+            className="mt-1 items-center py-2"
+          >
+            <Text className="text-sm text-rose-400">
+              {removingLogin ? 'Removing…' : 'Remove the saved login'}
+            </Text>
           </Pressable>
         ) : null}
 
