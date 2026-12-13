@@ -16,6 +16,15 @@ export type Update = {
   url: string;
 };
 
+/** One optional program the window can install. */
+export type OptionalTool = {
+  id: string;
+  name: string;
+  summary: string;
+  installed: boolean;
+  note: string | null;
+};
+
 /** One full picture of the laptop. The UI never polls for pieces of it. */
 export type Snapshot = {
   version: string;
@@ -47,6 +56,12 @@ export const signIn = () => invoke<string | null>("sign_in");
 
 /** Ask GitHub once a day, and only in a stable build. */
 export const checkUpdate = () => invoke<Update | null>("check_update");
+
+/** The optional programs, and whether this laptop has them. */
+export const getOptionalTools = () => invoke<OptionalTool[]>("optional_tools");
+
+/** Install one optional program. It asks for the password once. */
+export const installTool = (id: string) => invoke<void>("install_tool", { id });
 
 export const copyText = (value: string) => writeText(value);
 

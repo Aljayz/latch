@@ -54,13 +54,16 @@ sed \
   "$host_dir/systemd/latchd.service" > /etc/systemd/system/latchd.service
 chmod 0644 /etc/systemd/system/latchd.service
 
-# Auto-login, so the desktop is there after a power on with no typing.
-install -d -m 0755 /etc/lightdm/lightdm.conf.d
-sed \
-  -e "s|^autologin-user=.*|autologin-user=$user|" \
-  "$host_dir/lightdm/50-latch-autologin.conf" \
-  > /etc/lightdm/lightdm.conf.d/50-latch-autologin.conf
-chmod 0644 /etc/lightdm/lightdm.conf.d/50-latch-autologin.conf
+# No auto-login: the laptop stops at the LightDM greeter, and the phone logs in.
+# Remove the drop-in an older Latch wrote.
+if [ -f /etc/lightdm/lightdm.conf.d/50-latch-autologin.conf ]; then
+  rm -f /etc/lightdm/lightdm.conf.d/50-latch-autologin.conf
+fi
+
+# The root login helper: one socket, one process per request.
+install -d -m 0750 /var/lib/latch-login
+install -m 0644 "$host_dir/systemd/latch-login.socket" /etc/systemd/system/
+install -m 0644 "$host_dir/systemd/latch-login@.service" /etc/systemd/system/
 
 # Polkit: the daemon is a system service, so it needs its own permission.
 install -d -m 0755 /etc/polkit-1/rules.d
@@ -71,6 +74,7 @@ chmod 0644 /etc/polkit-1/rules.d/10-latch-power.rules
 systemctl daemon-reload
 systemctl enable latchd.service >/dev/null
 systemctl restart latchd.service
+systemctl enable --now latch-login.socket >/dev/null
 systemctl restart polkit
 
 # Tailscale Serve needs root, unless the user is set as operator. The window

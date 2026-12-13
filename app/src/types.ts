@@ -25,9 +25,19 @@ export type ScreenState = {
   code?: string;
 };
 
+export type LoginState = {
+  supported: boolean;
+  greeter: boolean;
+  hasPassword: boolean;
+  passkeys: number;
+  attemptsLeft: number;
+};
+
 export type HostStatus = {
   battery: Battery;
   screen: ScreenState;
+  /** The login card's state. Missing on an older host. */
+  login?: LoginState;
   timestamp: string;
 };
 
@@ -142,6 +152,7 @@ export type Health = {
   lockSupported: boolean;
   unlockEnabled?: boolean;
   powerEnabled?: boolean;
+  loginSupported?: boolean;
   boreas?: BoreasCapability | null;
   media?: MediaCapability | null;
   warning?: string;

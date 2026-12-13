@@ -65,25 +65,33 @@ XDG_SESSION_TYPE=x11 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus \
 ```
 
 Then start it at boot, before any login. Replace `aljayz` and the home path in
-the unit and the auto-login file with your user name:
+the units with your user name:
 
 ```bash
 sudo cp host/systemd/latchd.service /etc/systemd/system/
-sudo cp host/lightdm/50-latch-autologin.conf /etc/lightdm/lightdm.conf.d/
+sudo cp host/systemd/latch-login.socket host/systemd/latch-login@.service \
+  /etc/systemd/system/
+sudo install -d -m 0750 /var/lib/latch-login
 sudo systemctl daemon-reload
-sudo systemctl enable --now latchd.service
+sudo systemctl enable --now latchd.service latch-login.socket
 systemctl --user disable --now latchd.service   # the old unit, if you made it
 ```
 
-Auto-login opens the Cinnamon session with no typing, so the daemon finds it a
-few seconds after boot. `latchd` then locks the screen once, because
-`LATCH_LOCK_AT_LOGIN=1` in the unit. The daemon talks to the session through
-`loginctl`, so it does not need the X display, and it keeps working when
-Cinnamon restarts.
+There is no auto-login. After a power on the laptop waits at the LightDM login
+screen, and you log in from the Latch app. The app sends the password once; a
+root helper types it into the real login screen with `xdotool` and remembers it
+in `systemd-creds`, so a passkey can log you in next time.
 
-Before that first login the app shows **At the login screen** and only power
-actions work. `host/systemd/latchd-user.service` is the old session-scoped
-unit; keep it only for rollback.
+**The stored password is readable by root on the laptop.** `systemd-creds`
+binds it to this machine, so a copy of the file on another computer is useless,
+but anyone with root on this laptop can read it. That is the price of logging
+in while you are away from it. The laptop keyboard always works.
+
+If you change the Linux password, the next passkey login says the saved
+password is out of date. Type the new password once, and it is replaced.
+
+`host/systemd/latchd-user.service` is the old session-scoped unit; keep it only
+for rollback.
 
 The daemon needs an **X11** Cinnamon session. `cinnamon-screensaver` stops with
 an error in Wayland sessions. See `host/README.md` for the lid-switch settings
@@ -190,6 +198,12 @@ tailnet address, and the daemon stays on loopback.
 | GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting    |
 | POST   | `/schedule` | bearer | Queues one; body `{"action", "minutes"}`  |
 | POST   | `/schedule/cancel` | bearer | Cancels one by `id`, or all without one |
+| POST   | `/login` | bearer | Body `{"password"}`; logs in at the greeter, saves the password |
+| POST   | `/login/passkey/options` | bearer | WebAuthn options for a stored passkey |
+| POST   | `/login/passkey` | bearer | One passkey answer, plus the `challenge` |
+| POST   | `/login/passkey/register/options` | bearer | Body `{"password"}`; options for a new passkey |
+| POST   | `/login/passkey/register` | bearer | The new passkey, plus the `challenge` |
+| POST   | `/login/passkey/remove` | bearer | Removes every passkey on the laptop |
 
 Add `?force=1` to `/reboot` or `/shutdown` to ignore inhibitors.
 
@@ -215,9 +229,10 @@ npx expo export --platform android
 who does not use a terminal, then shows the address and the token to type into
 the phone.
 
-- It copies the daemon files, makes the token, and starts the service.
-- One password prompt installs the boot service, the LightDM auto-login and the
-  polkit rule.
+- It copies the daemon files and the vendored WebAuthn package, makes the
+  token, and starts the service.
+- One password prompt installs the boot service, the login helper with its
+  socket, and the polkit rule. It removes any old auto-login file.
 - It shows **Latch is running**, the **Address** and the **Token**, each with a
   **Copy** button.
 - It shows **Get Tailscale** when Tailscale is not installed, and asks you to
@@ -245,12 +260,17 @@ The window uses the Tailscale you install on the laptop. It reads
   `sudo tailscale serve --bg --https=443 http://127.0.0.1:8765` as root.
 - The `.deb` needs the `tailscale` package, so a person cannot install Latch
   without it.
+- An **Advanced** section at the bottom of the window installs two optional
+  programs with one password prompt: **Media control** (`playerctl`, which adds
+  the Media card) and **Fan and power tuning** (Boreas, which adds the Tuning
+  tab). Each one shows **Installed** when it is already on the laptop.
 
 | Path                              | What it is                              |
 | --------------------------------- | --------------------------------------- |
 | `desktop/src/`                    | React page, Tailwind styles, Lucide icons |
 | `desktop/src-tauri/src/backend.rs` | Files, service, Tailscale scan, OS helper, GitHub check |
-| `desktop/src-tauri/src/commands.rs`| The three typed commands the page calls |
+| `desktop/src/components/Advanced.tsx` | Optional installs: playerctl and Boreas |
+| `desktop/src-tauri/src/commands.rs`| The typed commands the page calls |
 | `desktop/latch-setup-root`        | Root helper, run through `pkexec`       |
 
 The page sends one command and gets one full snapshot back. There are no

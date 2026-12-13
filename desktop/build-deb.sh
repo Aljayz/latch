@@ -99,8 +99,9 @@ install -m 0755 "$app/latch-setup-root" "$stage/usr/lib/latch/latch-setup-root"
 ln -s /usr/lib/latch/latch-setup "$stage/usr/bin/latch-setup"
 
 cp "$root/host/"*.py "$root/host/env.example" "$stage/usr/lib/latch/host/"
-cp -r "$root/host/systemd" "$root/host/lightdm" "$root/host/polkit" \
-  "$stage/usr/lib/latch/host/"
+cp -r "$root/host/systemd" "$root/host/polkit" "$stage/usr/lib/latch/host/"
+# The vendored WebAuthn package. Pure Python, so no wheels to build.
+cp -r "$root/host/vendor" "$stage/usr/lib/latch/host/"
 
 # The version and the channel the window shows, and whether it looks for updates.
 printf 'version=%s\nchannel=%s\n' "$version" "$channel" \
@@ -133,8 +134,8 @@ Installed-Size: $(du -sk "$stage" | cut -f1)
 Description: Latch setup for this laptop
  Set up Latch on this laptop and show the address and token to type
  into the Latch app on the phone. It adds a background service, a
- LightDM auto-login file and one polkit rule. It needs Tailscale,
- installed and signed in on this laptop.
+ root login helper with its socket and one polkit rule. It needs
+ Tailscale, installed and signed in on this laptop.
 EOF
 
 suffix=""

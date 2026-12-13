@@ -23,6 +23,14 @@ export type LatchErrorCode =
   | 'unlock-disabled'
   | 'power-disabled'
   | 'not-authorized'
+  | 'bad-password'
+  | 'stale-password'
+  | 'no-greeter'
+  | 'no-password'
+  | 'passkey-failed'
+  | 'passkey-unavailable'
+  | 'login-disabled'
+  | 'login-unavailable'
   | 'rate-limited'
   | 'timeout'
   | 'network'
@@ -131,10 +139,46 @@ async function request<T>(
     body = {};
   }
 
+  if (status === 401 && body.code === 'bad-password') {
+    const left = typeof body.attemptsLeft === 'number' ? body.attemptsLeft : null;
+    throw new LatchError(
+      'bad-password',
+      left === null
+        ? 'That password was wrong.'
+        : `That password was wrong. ${left} ${left === 1 ? 'try' : 'tries'} left.`,
+      401,
+    );
+  }
+  if (status === 401 && body.code === 'passkey-failed') {
+    throw new LatchError(
+      'passkey-failed',
+      String(body.error ?? 'That passkey did not work.'),
+      401,
+    );
+  }
   if (status === 401) {
     throw new LatchError('unauthorized', 'The host rejected this token.', 401);
   }
+  if (status === 409) {
+    const known = ['stale-password', 'no-greeter', 'no-password', 'passkey-unavailable'] as const;
+    const match = known.find((code) => code === body.code);
+    throw new LatchError(
+      match ?? 'server',
+      String(body.error ?? 'The host refused the request.'),
+      409,
+    );
+  }
+  if (status === 504) {
+    throw new LatchError('timeout', String(body.error ?? 'The host did not answer in time.'), 504);
+  }
   if (status === 403) {
+    if (body.code === 'login-disabled') {
+      throw new LatchError(
+        'login-disabled',
+        String(body.error ?? 'Remote login is turned off on this host.'),
+        403,
+      );
+    }
     const code = body.code === 'power-disabled' ? 'power-disabled' : body.code === 'not-authorized' ? 'not-authorized' : 'unlock-disabled';
     throw new LatchError(
       code,
@@ -160,7 +204,9 @@ async function request<T>(
             ? 'tuning'
             : body.code === 'media'
               ? 'media'
-              : 'screensaver';
+              : body.code === 'login-unavailable'
+                ? 'login-unavailable'
+                : 'screensaver';
     throw new LatchError(code, String(body.error ?? 'The host refused the request.'), 503);
   }
   if (status < 200 || status >= 300) {
@@ -266,6 +312,79 @@ export function cancelScheduledPower(
   });
 }
 
+export type LoginResult = {
+  ok: boolean;
+  loggedIn: boolean;
+  offerPasskey: boolean;
+  savedPassword: boolean;
+};
+
+export type PasskeyAnswer = {
+  id: string;
+  rawId?: string;
+  type?: string;
+  response: Record<string, string | undefined>;
+};
+
+/** Log in with the Linux password. The host types it into the greeter. */
+export function loginWithPassword(config: HostConfig, password: string): Promise<LoginResult> {
+  return request<LoginResult>(config, '/login', {
+    method: 'POST',
+    body: { password },
+    timeoutMs: 40000,
+  });
+}
+
+/** The WebAuthn options for using a stored passkey. */
+export function fetchPasskeyOptions(config: HostConfig): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(config, '/login/passkey/options', { method: 'POST' });
+}
+
+/** Send one passkey answer, plus the challenge it belongs to. */
+export function loginWithPasskey(
+  config: HostConfig,
+  challenge: string,
+  answer: PasskeyAnswer,
+): Promise<LoginResult> {
+  return request<LoginResult>(config, '/login/passkey', {
+    method: 'POST',
+    body: { ...answer, challenge },
+    timeoutMs: 40000,
+  });
+}
+
+/** The WebAuthn options for a new passkey. The password is checked first. */
+export function fetchPasskeyRegistration(
+  config: HostConfig,
+  password: string,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(config, '/login/passkey/register/options', {
+    method: 'POST',
+    body: { password },
+  });
+}
+
+/** Send the new passkey to the host. */
+export function registerPasskey(
+  config: HostConfig,
+  challenge: string,
+  answer: PasskeyAnswer,
+): Promise<{ ok: boolean; passkeys: number }> {
+  return request<{ ok: boolean; passkeys: number }>(config, '/login/passkey/register', {
+    method: 'POST',
+    body: { ...answer, challenge },
+  });
+}
+
+/** Remove every passkey on the laptop. */
+/**
+ * Remove every passkey on the laptop. This is a POST, not a DELETE: the
+ * embedded tailnet node only sends GET and POST, on purpose.
+ */
+export function removePasskeys(config: HostConfig): Promise<{ removed: number }> {
+  return request<{ removed: number }>(config, '/login/passkey/remove', { method: 'POST' });
+}
+
 export function describeError(error: unknown): string {
   if (error instanceof LatchError) {
     switch (error.code) {
@@ -291,6 +410,22 @@ export function describeError(error: unknown): string {
         return 'Remote reboot and shutdown are turned off on this host. Set LATCH_ALLOW_POWER=1 in its env file and restart latchd.';
       case 'not-authorized':
         return 'Linux refused the power command. Install host/polkit/10-latch-power.rules and restart polkit.';
+      case 'bad-password':
+        return error.message;
+      case 'stale-password':
+        return 'The saved password is out of date. Type your new password once.';
+      case 'no-greeter':
+        return 'The laptop is not at the login screen. Use Lock screen or Unlock screen instead.';
+      case 'no-password':
+        return 'Type your password once to use the passkey.';
+      case 'passkey-failed':
+        return 'This passkey did not work. Try again, or use your password.';
+      case 'passkey-unavailable':
+        return 'Passkeys are not set up on this laptop yet.';
+      case 'login-disabled':
+        return 'Remote login is off on this host, or its passkey domain is not set.';
+      case 'login-unavailable':
+        return 'The login helper on the laptop did not answer. Check latch-login.socket.';
       case 'rate-limited':
         return 'An action was just sent. Wait a moment and try again.';
       default:

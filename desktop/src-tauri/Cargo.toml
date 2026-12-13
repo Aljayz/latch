@@ -1,6 +1,6 @@
 [package]
 name = "latch-setup"
-version = "1.2.7"
+version = "1.4.0"
 description = "Latch setup for this laptop"
 authors = ["Aljayz"]
 edition = "2021"

@@ -1,0 +1,4 @@
+# Vendored into host/vendor with:
+#   python3 -m pip install --target host/vendor -r host/requirements.txt
+# fido2 is pure Python and needs only the system package python3-cryptography.
+fido2==2.3.0

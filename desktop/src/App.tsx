@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import logo from "./assets/logo.png";
+import { Advanced } from "./components/Advanced";
 import { CopyField, Spinner } from "./components/CopyField";
 import {
   checkUpdate,
@@ -395,6 +396,8 @@ export default function App() {
           ) : null}
         </div>
       ) : null}
+
+      {ready ? <Advanced /> : null}
 
       <footer className="mt-auto pt-5">
         <p className="text-[10.5px] leading-4 text-fog-500">

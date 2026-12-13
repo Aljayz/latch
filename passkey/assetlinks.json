@@ -1,0 +1,13 @@
+[
+  {
+    "relation": ["delegate_permission/common.get_login_creds"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.aljayz.latch",
+      "sha256_cert_fingerprints": [
+        "DD:53:21:11:9D:7B:BF:6B:BA:5B:78:BC:42:81:1D:DB:19:F4:7C:25:B3:53:5F:D2:1C:F1:AD:4F:84:FD:A6:DA",
+        "FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C"
+      ]
+    }
+  }
+]

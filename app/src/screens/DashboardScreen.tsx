@@ -3,6 +3,7 @@ import {
   BatteryCharging,
   Lock,
   LockOpen,
+  LogIn,
   Plug,
   Power,
   RefreshCw,
@@ -31,6 +32,7 @@ import { ActionButton } from '../components/ActionButton';
 import { BatteryGauge } from '../components/BatteryGauge';
 import { Card } from '../components/Card';
 import { ConnectionPill } from '../components/ConnectionPill';
+import { LoginSheet } from '../components/LoginSheet';
 import { MediaCard } from '../components/MediaCard';
 import { ModeChip } from '../components/ModeChip';
 import { ScheduleCard } from '../components/ScheduleCard';
@@ -85,6 +87,7 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
   const [powerBusy, setPowerBusy] = useState<PowerAction | null>(null);
   const [power, setPower] = useState<PendingPower | null>(null);
   const powerRef = useRef<PendingPower | null>(null);
+  const [loginOpen, setLoginOpen] = useState(false);
 
   const markPower = useCallback((action: PowerAction) => {
     const next = { action, at: Date.now() };
@@ -249,6 +252,9 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
   const lockUnavailable = wayland || noSession;
   const draw = battery?.watts != null ? `${battery.watts.toFixed(1)} W` : '—';
 
+  const loginState = status?.login ?? null;
+  const canLogin = Boolean(loginState?.supported && (loginState?.greeter || noSession));
+
   const screenTitle = noSession
     ? 'At the login screen'
     : wayland
@@ -257,7 +263,7 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         ? 'Screen locked'
         : 'Screen unlocked';
   const screenHint = noSession
-    ? 'Log in at the laptop once. Latch works after that.'
+    ? 'Use Log in to start the desktop from this phone.'
     : wayland
       ? 'Wayland session'
       : locked && screen?.secondsActive
@@ -373,25 +379,36 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         ) : null}
       </Card>
 
-      <View className="mt-6">
-        {locked ? (
-          <ActionButton
-            label="Unlock screen"
-            onPress={askUnlock}
-            loading={unlocking}
-            disabled={lockUnavailable}
-            variant="ghost"
-            icon={<LockOpen size={18} color="#F2F5F9" />}
-          />
-        ) : (
-          <ActionButton
-            label="Lock screen"
-            onPress={askLock}
-            loading={locking}
-            disabled={lockUnavailable}
-            icon={<Lock size={18} color="#0A0C10" />}
-          />
-        )}
+      <View className="mt-6 flex-row">
+        <View className="flex-1">
+          {locked ? (
+            <ActionButton
+              label="Unlock screen"
+              onPress={askUnlock}
+              loading={unlocking}
+              disabled={lockUnavailable}
+              variant="ghost"
+              icon={<LockOpen size={18} color="#F2F5F9" />}
+            />
+          ) : (
+            <ActionButton
+              label="Lock screen"
+              onPress={askLock}
+              loading={locking}
+              disabled={lockUnavailable}
+              icon={<Lock size={18} color="#0A0C10" />}
+            />
+          )}
+        </View>
+        {canLogin ? (
+          <View className="ml-3 flex-1">
+            <ActionButton
+              label="Log in"
+              onPress={() => setLoginOpen(true)}
+              icon={<LogIn size={18} color="#0A0C10" />}
+            />
+          </View>
+        ) : null}
       </View>
 
       <MediaCard config={config} />
@@ -444,6 +461,17 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
       {tailnet.detail ? (
         <Text className="mt-2 text-xs text-fog-500">{tailnet.detail}</Text>
       ) : null}
+
+      <LoginSheet
+        config={config}
+        visible={loginOpen}
+        login={loginState}
+        onClose={() => setLoginOpen(false)}
+        onLoggedIn={() => {
+          setLoginOpen(false);
+          void refresh();
+        }}
+      />
     </ScrollView>
   );
 }

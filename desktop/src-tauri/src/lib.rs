@@ -22,6 +22,8 @@ pub fn run() {
             commands::snapshot,
             commands::run_setup,
             commands::sign_in,
+            commands::optional_tools,
+            commands::install_tool,
             commands::check_update
         ])
         .run(tauri::generate_context!())

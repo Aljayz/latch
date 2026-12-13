@@ -19,8 +19,11 @@ Environment=DISPLAY=:0
 Environment=XAUTHORITY=/home/aljayz/.Xauthority
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=LATCH_ENV_FILE=/home/aljayz/.config/host-control/env
-# Lock the screen once per boot, after auto-login opens the session.
-Environment=LATCH_LOCK_AT_LOGIN=1
+# Login from the phone. The RP ID is the public domain that hosts
+# assetlinks.json for the app; the origins are that app's signing keys.
+Environment=LATCH_ALLOW_LOGIN=1
+Environment=LATCH_RP_ID=aljayz.github.io
+Environment=LATCH_RP_ORIGINS=android:apk-key-hash:3VMhEZ17v2u6W3i8QoEd2xn0fCWzU1_SHPGtT4T9pto,android:apk-key-hash:-sYXRdwJA3hvue3mKpYrOZ9zSPC7b4mbgzJmdZEDO5w
 WorkingDirectory=/home/aljayz/.local/share/latchd
 ExecStart=/usr/bin/python3 /home/aljayz/.local/share/latchd/app.py --host 127.0.0.1 --port 8765
 Restart=always

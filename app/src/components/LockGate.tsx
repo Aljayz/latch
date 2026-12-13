@@ -55,6 +55,11 @@ export function LockGate({ onUnlocked }: Props) {
       if (!result.cancelled) {
         setError(result.message);
       }
+    } catch {
+      // Never leave the button spinning on an unexpected failure.
+      if (!away.current) {
+        setError('This phone could not open its unlock prompt. Try again.');
+      }
     } finally {
       promptOpen.current = false;
       inFlight.current = false;
@@ -184,6 +189,9 @@ export function LockGate({ onUnlocked }: Props) {
           loading={busy}
           icon={<Fingerprint size={18} color="#0A0C10" />}
         />
+        <Text className="mt-3 text-center text-xs text-fog-500">
+          The prompt also takes your phone PIN, pattern or password.
+        </Text>
       </View>
     </View>
   );

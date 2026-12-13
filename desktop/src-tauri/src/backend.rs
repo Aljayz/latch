@@ -15,15 +15,17 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Snapshot, State, Update};
+use crate::model::{OptionalTool, Snapshot, State, Update};
 
 const GITHUB_LATEST: &str = "https://api.github.com/repos/Aljayz/latch/releases/latest";
 const CHECK_SECONDS: u64 = 24 * 60 * 60;
-const HOST_FILES: [&str; 9] = [
+const HOST_FILES: [&str; 11] = [
     "app.py",
     "battery.py",
-    "bootlock.py",
+    "latch-login.py",
+    "login.py",
     "media.py",
+    "passkey.py",
     "power.py",
     "schedule.py",
     "screensaver.py",
@@ -576,6 +578,23 @@ fn copy_host_files() -> Result<(), String> {
         fs::copy(source.join(name), dest.join(name))
             .map_err(|err| format!("A file could not be saved: {name}: {err}"))?;
     }
+    // The vendored WebAuthn package, which passkey.py loads.
+    copy_tree(&source.join("vendor"), &dest.join("vendor"))?;
+    Ok(())
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|err| format!("A folder could not be saved: {err}"))?;
+    for entry in fs::read_dir(from).map_err(|err| format!("A folder could not be read: {err}"))? {
+        let entry = entry.map_err(|err| format!("A folder could not be read: {err}"))?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)
+                .map_err(|err| format!("A file could not be saved: {err}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -812,6 +831,122 @@ pub fn check_for_update(version: &str) -> Option<Update> {
         version: cache.latest,
         url: cache.url,
     })
+}
+
+/// A program on PATH, or in the usual system folders. A window started from
+/// the menu may have a short PATH.
+fn find_bin(name: &str) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            candidates.push(dir.join(name));
+        }
+    }
+    for dir in ["/usr/bin", "/usr/local/bin", "/bin", "/snap/bin"] {
+        candidates.push(PathBuf::from(dir).join(name));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// The optional programs the window can add, and whether they are here.
+pub fn optional_tools() -> Vec<OptionalTool> {
+    let linux = env::consts::OS == "linux";
+    vec![
+        OptionalTool {
+            id: "playerctl".to_string(),
+            name: "Media control".to_string(),
+            summary: "Play, pause, skip a track and set the volume from your phone. Adds the Media card."
+                .to_string(),
+            installed: find_bin("playerctl").is_some(),
+            note: if linux {
+                None
+            } else {
+                Some("Linux only.".to_string())
+            },
+        },
+        OptionalTool {
+            id: "boreas".to_string(),
+            name: "Fan and power tuning".to_string(),
+            summary: "Performance modes, fan speed and the charge limit on ASUS laptops. Adds the Tuning tab."
+                .to_string(),
+            installed: find_bin("boreasctl").is_some() && find_bin("boreasd").is_some(),
+            note: Some(
+                "ASUS ROG and TUF laptops only. It turns asusd off while it is installed."
+                    .to_string(),
+            ),
+        },
+    ]
+}
+
+/// The package manager this system uses, with its install arguments.
+fn package_manager(package: &str) -> Option<(&'static str, Vec<String>)> {
+    for (program, args) in [
+        ("apt-get", ["install", "-y"]),
+        ("pacman", ["-S", "--noconfirm"]),
+        ("dnf", ["install", "-y"]),
+    ] {
+        if find_bin(program).is_some() {
+            let mut argv: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            argv.push(package.to_string());
+            return Some((program, argv));
+        }
+    }
+    None
+}
+
+fn install_playerctl() -> Result<(), String> {
+    if find_bin("playerctl").is_some() {
+        return Ok(());
+    }
+    let Some((program, argv)) = package_manager("playerctl") else {
+        return Err(
+            "This system has no package manager Latch knows. Install playerctl by hand."
+                .to_string(),
+        );
+    };
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    run_as_root(program, &args)?;
+    if find_bin("playerctl").is_none() {
+        return Err("The install finished, but playerctl is still missing.".to_string());
+    }
+    Ok(())
+}
+
+/// Boreas comes as a git checkout with an install script of its own.
+const BOREAS_INSTALL: &str = "set -e; \
+dir=$(mktemp -d); \
+trap 'rm -rf \"$dir\"' EXIT; \
+git clone --depth 1 https://github.com/Yusuf-Yonturk/boreas.git \"$dir/boreas\"; \
+cd \"$dir/boreas\"; \
+./install.sh";
+
+fn install_boreas() -> Result<(), String> {
+    if find_bin("boreasctl").is_some() && find_bin("boreasd").is_some() {
+        return Ok(());
+    }
+    if find_bin("git").is_none() {
+        return Err("git is not installed, so Boreas cannot be downloaded.".to_string());
+    }
+    run_as_root("bash", &["-c", BOREAS_INSTALL])?;
+    if find_bin("boreasctl").is_none() || find_bin("boreasd").is_none() {
+        return Err(
+            "The install finished, but Boreas is not on this laptop. Check that it supports this model."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Install one optional program. The password prompt belongs to this window.
+pub fn install_tool(id: &str) -> Result<(), String> {
+    if env::consts::OS != "linux" {
+        return Err("Latch cannot install it on this system. Use the project page.".to_string());
+    }
+    match id {
+        "playerctl" => install_playerctl(),
+        "boreas" => install_boreas(),
+        other => Err(format!("Unknown tool: {other}")),
+    }
 }
 
 /// Print the state without a window, like the old `--self-test`.

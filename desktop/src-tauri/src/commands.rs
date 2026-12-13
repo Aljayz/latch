@@ -3,7 +3,7 @@
 
 use crate::{
     backend,
-    model::{Snapshot, Update},
+    model::{OptionalTool, Snapshot, Update},
 };
 
 #[tauri::command]
@@ -28,6 +28,22 @@ pub async fn run_setup() -> Result<Snapshot, String> {
 #[tauri::command]
 pub async fn sign_in() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(backend::sign_in)
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+/// The optional programs and whether they are on this laptop.
+#[tauri::command]
+pub async fn optional_tools() -> Result<Vec<OptionalTool>, String> {
+    tauri::async_runtime::spawn_blocking(backend::optional_tools)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// Install one optional program. It runs for a while, so the page waits.
+#[tauri::command]
+pub async fn install_tool(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || backend::install_tool(&id))
         .await
         .map_err(|err| err.to_string())?
 }

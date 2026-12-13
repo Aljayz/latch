@@ -11,6 +11,19 @@ pub enum State {
     Ready,
 }
 
+/// An optional program the window can install for the person.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionalTool {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    /// True when the program is on this machine already.
+    pub installed: bool,
+    /// A line about limits, like "ASUS laptops only".
+    pub note: Option<String>,
+}
+
 /// A newer official release.
 #[derive(Serialize, Clone, Debug)]
 pub struct Update {

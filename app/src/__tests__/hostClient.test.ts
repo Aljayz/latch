@@ -8,6 +8,8 @@ import {
   fetchStatus,
   LatchError,
   lockHost,
+  loginWithPassword,
+  removePasskeys,
   schedulePower,
 } from '../api/hostClient';
 import type { HostConfig } from '../types';
@@ -236,6 +238,60 @@ test('maps a failed fetch to a network error', async () => {
   (globalThis.fetch as jest.Mock).mockRejectedValueOnce(new TypeError('Network request failed'));
 
   await expect(fetchStatus(config)).rejects.toMatchObject({ code: 'network' });
+});
+
+test('POST /login sends the password and reads the offer', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(200, { ok: true, loggedIn: true, offerPasskey: true, savedPassword: true }),
+  );
+
+  const result = await loginWithPassword(config, 'hunter2');
+
+  expect(globalThis.fetch).toHaveBeenCalledWith(
+    'https://mint.tailnet.ts.net/login',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ password: 'hunter2' }) }),
+  );
+  expect(result.offerPasskey).toBe(true);
+});
+
+test('a wrong password keeps the tries left', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(401, { error: 'nope', code: 'bad-password', attemptsLeft: 2 }),
+  );
+
+  const error = await loginWithPassword(config, 'wrong').catch((err: LatchError) => err);
+
+  expect((error as LatchError).code).toBe('bad-password');
+  expect(describeError(error)).toBe('That password was wrong. 2 tries left.');
+});
+
+test('a stale saved password is its own error', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(409, { error: 'out of date', code: 'stale-password' }),
+  );
+
+  const error = await loginWithPassword(config, '').catch((err: LatchError) => err);
+
+  expect((error as LatchError).code).toBe('stale-password');
+  expect(describeError(error)).toContain('out of date');
+});
+
+test('a login at a logged-in laptop is no-greeter', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+    mockResponse(409, { error: 'not at the greeter', code: 'no-greeter' }),
+  );
+
+  await expect(loginWithPassword(config, 'x')).rejects.toMatchObject({ code: 'no-greeter' });
+});
+
+test('POST /login/passkey/remove returns the removed count', async () => {
+  (globalThis.fetch as jest.Mock).mockResolvedValueOnce(mockResponse(200, { ok: true, removed: 2 }));
+
+  await expect(removePasskeys(config)).resolves.toMatchObject({ removed: 2 });
+  expect(globalThis.fetch).toHaveBeenCalledWith(
+    'https://mint.tailnet.ts.net/login/passkey/remove',
+    expect.objectContaining({ method: 'POST' }),
+  );
 });
 
 test('maps an abort to a timeout error', async () => {

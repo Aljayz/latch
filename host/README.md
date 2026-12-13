@@ -1,7 +1,15 @@
 # Latch host daemon
 
-Python 3 only, standard library only. It binds `127.0.0.1:8765`, so only
-Tailscale Serve can reach it.
+Python 3 and the standard library, plus one vendored package: `fido2` 2.3.0 in
+`host/vendor/`, which checks passkeys. It needs only the system
+`python3-cryptography`. The daemon binds `127.0.0.1:8765`, so only Tailscale
+Serve can reach it.
+
+To refill the vendored package:
+
+```bash
+python3 -m pip install --target host/vendor -r host/requirements.txt
+```
 
 ## Routes
 
@@ -21,6 +29,34 @@ Tailscale Serve can reach it.
 | GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting     |
 | POST   | `/schedule` | bearer | Queues one, JSON body `action` and `minutes` |
 | POST   | `/schedule/cancel` | bearer | Cancels one by `id`, or all when no id |
+| POST   | `/login` | bearer | Logs in at the greeter with the password; saves it |
+| POST   | `/login/passkey/options` | bearer | Options for a stored passkey |
+| POST   | `/login/passkey` | bearer | One passkey answer and its challenge |
+| POST   | `/login/passkey/register/options` | bearer | Checks the password, then options for a new passkey |
+| POST   | `/login/passkey/register` | bearer | The new passkey and its challenge |
+| POST   | `/login/passkey/remove` | bearer | Removes every passkey on this laptop |
+
+## Login from the phone
+
+`latch-login.py` is a root helper, started by `latch-login.socket` once per
+request. It is the only part that touches the Linux password. It:
+
+1. Checks the password against `/etc/shadow`.
+2. Types it into the LightDM greeter with `xdotool`, on display `:0` with the
+greeter's own X cookie, then waits up to 20 s for a session.
+3. Keeps the password in `/var/lib/latch-login/password.cred`, encrypted with
+   `systemd-creds --with-key=host`. Root on this laptop can read it; a copy on
+   another machine cannot be used.
+
+It refuses to type unless `loginctl` shows no active session, so it cannot send
+keys into a desktop someone is using. A stored password the account no longer
+accepts is deleted after one try, and the app asks for the new one.
+
+`passkey.py` verifies the passkey with `fido2`. The passkey's domain (RP ID) is
+`aljayz.github.io`, a public site that holds only
+`/.well-known/assetlinks.json`. Android fetches that file from Google's
+servers, so it must be public; a tailnet name cannot be used. The signing
+fingerprints in it come from `passkey/assetlinks.json` in this repo.
 
 ## Media and volume
 
