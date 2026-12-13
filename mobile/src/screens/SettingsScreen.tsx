@@ -1,92 +1,61 @@
-import { Ionicons } from '@expo/vector-icons';
 import {
   ArrowLeft,
-  Check,
-  ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Eye,
   EyeOff,
+  Info,
   KeyRound,
+  Link2,
+  LogOut,
+  RefreshCw,
   Server,
   ShieldCheck,
+  Smartphone,
+  Terminal,
 } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
+  Linking,
   Pressable,
   ScrollView,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { describeError, fetchStatus } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
-import { Card } from '../components/Card';
-import { TailnetCard } from '../components/TailnetCard';
+import { SettingRow } from '../components/settings/SettingRow';
+import { SettingSection } from '../components/settings/SettingSection';
+import { SettingSheet } from '../components/settings/SettingSheet';
+import { SettingToggleRow } from '../components/settings/SettingToggleRow';
 import {
   isTailnetAvailable,
-  listPeers,
+  signInToTailnet,
+  signOutNode,
+  startNode,
+  stopNode,
   useNodeStatus,
-  type TailnetPeer,
 } from '../network/tailnetNode';
+import { nodeView } from '../network/tailnetView';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
 import { clearPhoneKey, loadPhoneKey } from '../storage/phoneKey';
+import { colors } from '../theme/colors';
 import type { HostConfig } from '../types';
 import { APP_VERSION, IS_BETA } from '../update/channel';
 
-const FIELD =
+const FIELD_CLASS =
   'mt-2 rounded-2xl border border-ink-700 bg-ink-900 px-4 py-3.5 text-sm text-fog-100';
-
-const PEER_POLL_MS = 5000;
 
 /** The field shows only the host. The https:// part is fixed in front of it. */
 function stripScheme(value: string): string {
-  return value.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/+$/, '');
-}
-
-/** The host to dial for a tailnet machine: the MagicDNS name, else the name. */
-function peerHost(peer: TailnetPeer): string {
-  return peer.dnsName || peer.hostname;
-}
-
-/**
- * The machines in the tailnet, read again on a timer while the node is
- * connected. The node is the only way to name them, so it must be on first.
- */
-function usePeers(enabled: boolean): TailnetPeer[] {
-  const [peers, setPeers] = useState<TailnetPeer[]>([]);
-
-  useEffect(() => {
-    if (!enabled) {
-      setPeers([]);
-      return;
-    }
-    let active = true;
-    const read = () => {
-      if (!active) {
-        return;
-      }
-      const next = listPeers();
-      setPeers((prev) =>
-        prev.length === next.length &&
-        prev.every((item, index) => item.hostname === next[index]?.hostname && item.online === next[index]?.online)
-          ? prev
-          : next,
-      );
-    };
-    read();
-    const timer = setInterval(read, PEER_POLL_MS);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [enabled]);
-
-  return peers;
+  return value
+    .trim()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\/+$/, '');
 }
 
 type Props = {
@@ -94,26 +63,38 @@ type Props = {
   onSaved: (config: HostConfig) => void;
   onCancel?: () => void;
   onUnpaired?: () => void;
+  /** Open the machine list, to point Latch at another laptop. */
+  onSwitchHost?: () => void;
+  /** The tailnet session is gone, so the app must go back to the sign-in screen. */
+  onTailnetSignedOut?: () => void;
   onCheckForUpdates?: () => void;
   checkingForUpdates?: boolean;
   updateNote?: string | null;
 };
 
+/**
+ * Settings, in a few short cards: the host, the tailnet, this phone, and about.
+ * The host form and the laptop setup steps sit behind their own rows, so the
+ * screen stays short.
+ */
 export function SettingsScreen({
   initial,
   onSaved,
   onCancel,
   onUnpaired,
+  onSwitchHost,
+  onTailnetSignedOut,
   onCheckForUpdates,
   checkingForUpdates = false,
   updateNote,
 }: Props) {
+  const insets = useSafeAreaInsets();
+
   const [host, setHost] = useState(stripScheme(initial?.baseUrl ?? ''));
   const [token, setToken] = useState(initial?.token ?? '');
   const [label, setLabel] = useState(initial?.label ?? '');
-  const [labelTouched, setLabelTouched] = useState(Boolean(initial?.label));
-  const [advanced, setAdvanced] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [sheet, setSheet] = useState<'details' | 'guide' | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +102,8 @@ export function SettingsScreen({
   /** True when this phone holds the laptop password for phone unlock. */
   const [hasSavedLogin, setHasSavedLogin] = useState(false);
   const [removingLogin, setRemovingLogin] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [nodeBusy, setNodeBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -137,27 +120,20 @@ export function SettingsScreen({
   }, []);
 
   const supported = isTailnetAvailable();
-  const [node] = useNodeStatus();
-  const nodeConnected = supported && node.state === 'connected';
-  const peers = usePeers(nodeConnected);
+  const [status, refreshNode] = useNodeStatus();
+  const view = nodeView(status);
+  const nodeConnected = supported && status.state === 'connected';
 
-  const choose = (peer: TailnetPeer) => {
-    setHost(peerHost(peer));
-    // The tailnet name is the label until the person changes it themselves.
-    if (!labelTouched) {
-      setLabel(peer.hostname);
-    }
-    setError(null);
-    setNotice(null);
-  };
+  const hostName = initial?.label?.trim() || stripScheme(initial?.baseUrl ?? '') || 'No host yet';
 
   const save = async () => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const next = await saveHostConfig({ baseUrl: `https://${host}`, token, label });
+      const next = await saveHostConfig({ baseUrl: `https://${stripScheme(host)}`, token, label });
       onSaved(next);
+      setSheet(null);
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -170,12 +146,10 @@ export function SettingsScreen({
     setError(null);
     setNotice(null);
     try {
-      const next = await saveHostConfig({ baseUrl: `https://${host}`, token, label });
+      const next = await saveHostConfig({ baseUrl: `https://${stripScheme(host)}`, token, label });
       const status = await fetchStatus(next);
       const capacity = status.battery.capacity;
-      setNotice(
-        capacity != null ? `Connected. Battery at ${capacity}%.` : 'Connected to the host.',
-      );
+      setNotice(capacity != null ? `Connected. Battery at ${capacity}%.` : 'Connected to the host.');
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -191,12 +165,6 @@ export function SettingsScreen({
         style: 'destructive',
         onPress: async () => {
           await clearHostConfig();
-          setHost('');
-          setToken('');
-          setLabel('');
-          setLabelTouched(false);
-          setNotice(null);
-          setError(null);
           onUnpaired?.();
         },
       },
@@ -232,16 +200,95 @@ export function SettingsScreen({
     );
   };
 
-  const selected = stripScheme(host);
+  const signIn = useCallback(async () => {
+    setNodeBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const url = await signInToTailnet();
+      if (!url) {
+        throw new Error('Tailscale did not send a sign-in link. Try Sign in again.');
+      }
+      await Linking.openURL(url);
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setNodeBusy(false);
+    }
+  }, []);
+
+  const runNode = useCallback(
+    async (on: boolean) => {
+      setNodeBusy(true);
+      setError(null);
+      setNotice(null);
+      try {
+        await (on ? startNode() : stopNode());
+        refreshNode();
+        setNotice(
+          on
+            ? 'The node is on. It stays on after you close Latch.'
+            : 'The node is off. Your sign-in is kept, so the next start needs no login.',
+        );
+      } catch (err) {
+        setError(describeError(err));
+      } finally {
+        setNodeBusy(false);
+      }
+    },
+    [refreshNode],
+  );
+
+  const confirmSignOut = () => {
+    Alert.alert(
+      'Sign out of the tailnet?',
+      'Signing out will disconnect your embedded Tailnet session and return you to the sign-in screen.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Sign Out',
+          style: 'destructive',
+          onPress: async () => {
+            setSigningOut(true);
+            setError(null);
+            setNotice(null);
+            try {
+              await signOutNode();
+              setSheet(null);
+              onTailnetSignedOut?.();
+            } catch (err) {
+              setError(describeError(err));
+            } finally {
+              setSigningOut(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const statusDot = (
+    <View className="flex-row items-center">
+      <View
+        className={`h-2 w-2 rounded-full ${
+          nodeBusy ? 'bg-amber-400' : nodeConnected ? 'bg-mint-400' : 'bg-fog-500'
+        }`}
+      />
+      <Text className="ml-1.5 text-[13px] text-fog-500">
+        {nodeBusy ? 'Working' : view.label}
+      </Text>
+    </View>
+  );
 
   return (
-    <KeyboardAvoidingView
-      className="flex-1 bg-ink-950"
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View className="flex-1 bg-ink-950">
       <ScrollView
         className="flex-1"
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 48 }}
+        contentContainerStyle={{
+          paddingHorizontal: 16,
+          paddingTop: 8,
+          paddingBottom: insets.bottom + 24,
+        }}
         keyboardShouldPersistTaps="handled"
       >
         <View className="flex-row items-center">
@@ -250,307 +297,305 @@ export function SettingsScreen({
               accessibilityRole="button"
               accessibilityLabel="Back to dashboard"
               onPress={onCancel}
-              className="mr-3 rounded-2xl border border-ink-700 bg-ink-900 p-2.5"
+              className="mr-3 h-10 w-10 items-center justify-center rounded-2xl border border-ink-700 bg-ink-900"
             >
-              <ArrowLeft size={18} color="#C3CBD8" />
+              <ArrowLeft size={18} color={colors.fog300} />
             </Pressable>
           ) : null}
-          <Text className="text-[11px] uppercase tracking-[4px] text-fog-500">Latch</Text>
+          <Text
+            accessibilityRole="header"
+            className="text-[11px] uppercase tracking-[4px] text-fog-500"
+          >
+            Settings
+          </Text>
         </View>
 
-        <Text className="mt-3 text-3xl font-semibold text-fog-100">
-          {initial ? 'Host settings' : 'Pair your Mint host'}
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          className="mt-3 text-3xl font-semibold text-fog-100"
+        >
+          {hostName}
         </Text>
-        <Text className="mt-2 text-sm leading-5 text-fog-400">
-          Latch reaches the host only through Tailscale on HTTPS. The token is kept in the
-          Android Keystore.
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          className="mt-1 font-mono text-[11px] text-fog-500"
+        >
+          {stripScheme(initial?.baseUrl ?? '') || 'No host saved'}
         </Text>
 
-        <Card className="mt-6">
-          <View className="flex-row items-center">
-            <ShieldCheck size={14} color="#8A94A6" />
-            <Text className="ml-2 text-[11px] uppercase tracking-[2px] text-fog-500">
-              Tailscale on this phone
-            </Text>
-          </View>
-          <Text className="mt-2 text-sm leading-5 text-fog-300">
-            Latch runs Tailscale inside the app. You do not need the Tailscale app and you do
-            not turn on the VPN. Sign in once at the bottom of this screen; after that the node
-            stays signed in and stays on when you close Latch.
-          </Text>
-          <Text className="mt-2 text-xs text-fog-500">
-            Keep the Tailscale app off. Only one Tailscale node should run for this phone.
-          </Text>
-        </Card>
-
-        <Card className="mt-4">
-          <View className="flex-row items-center justify-between">
-            <View className="flex-row items-center">
-              <Server size={14} color="#8A94A6" />
-              <Text className="ml-2 text-[11px] uppercase tracking-[2px] text-fog-500">Host</Text>
-            </View>
-            {nodeConnected ? (
-              <Text className="text-[11px] text-fog-500">
-                {peers.length} {peers.length === 1 ? 'machine' : 'machines'}
-              </Text>
-            ) : null}
-          </View>
-
-          {!supported ? (
-            <Text className="mt-3 text-sm leading-5 text-fog-300">
-              This build has no embedded tailnet. Type the host under Advanced.
-            </Text>
-          ) : !nodeConnected ? (
-            <Text className="mt-3 text-sm leading-5 text-fog-300">
-              Start the embedded node at the bottom of this screen. Latch then lists the
-              machines in your tailnet here, so you only pick one.
-            </Text>
-          ) : peers.length === 0 ? (
-            <Text className="mt-3 text-sm leading-5 text-fog-300">
-              No other machine in your tailnet yet. Turn Tailscale on for the Mint laptop, then
-              check again.
-            </Text>
-          ) : (
-            peers.map((peer) => {
-              const isSelected = selected === peerHost(peer);
-              return (
-                <Pressable
-                  key={peer.hostname}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: isSelected }}
-                  onPress={() => choose(peer)}
-                  className={`mt-2 flex-row items-center justify-between rounded-2xl border px-4 py-3 ${
-                    isSelected ? 'border-mint-400 bg-ink-800' : 'border-ink-700 bg-ink-900'
-                  }`}
-                >
-                  <View className="flex-1 pr-3">
-                    <Text className="text-sm text-fog-100">{peer.hostname}</Text>
-                    <Text className="mt-0.5 font-mono text-[11px] text-fog-500">
-                      {peer.online ? peer.ip || 'online' : `${peer.ip || 'no address'} · offline`}
-                    </Text>
-                  </View>
-                  {isSelected ? <Check size={16} color="#59E0B0" /> : null}
-                </Pressable>
-              );
-            })
-          )}
-
-          {selected ? (
-            <Text className="mt-3 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
-              https://{selected}
-            </Text>
-          ) : null}
-
-          <View className="mt-5 flex-row items-center">
-            <KeyRound size={14} color="#8A94A6" />
-            <Text className="ml-2 text-[11px] uppercase tracking-[2px] text-fog-500">
-              Bearer token
-            </Text>
-          </View>
-          <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pr-2">
-            <TextInput
-              value={token}
-              onChangeText={setToken}
-              placeholder="token from ~/.config/host-control/env"
-              placeholderTextColor="#626C7D"
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry={!showToken}
-              className="flex-1 px-4 py-3.5 font-mono text-sm text-fog-100"
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={showToken ? 'Hide token' : 'Show token'}
-              onPress={() => setShowToken((value) => !value)}
-              className="p-2"
-            >
-              {showToken ? (
-                <EyeOff size={18} color="#8A94A6" />
-              ) : (
-                <Eye size={18} color="#8A94A6" />
-              )}
-            </Pressable>
-          </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: advanced }}
-            onPress={() => setAdvanced((value) => !value)}
-            className="mt-4 flex-row items-center"
-          >
-            {advanced ? (
-              <ChevronUp size={16} color="#8A94A6" />
-            ) : (
-              <ChevronDown size={16} color="#8A94A6" />
-            )}
-            <Text className="ml-2 text-sm text-fog-300">Advanced</Text>
-          </Pressable>
-
-          {advanced ? (
-            <View>
-              <Text className="mt-4 text-[11px] uppercase tracking-[2px] text-fog-500">
-                Label (optional)
-              </Text>
-              <TextInput
-                value={label}
-                onChangeText={(value) => {
-                  setLabel(value);
-                  setLabelTouched(true);
-                }}
-                placeholder="Mint host"
-                placeholderTextColor="#626C7D"
-                className={FIELD}
-              />
-              <Text className="mt-1.5 text-xs text-fog-500">
-                The name Latch shows. It starts as the tailnet name of the machine.
-              </Text>
-
-              <Text className="mt-5 text-[11px] uppercase tracking-[2px] text-fog-500">
-                Host URL
-              </Text>
-              <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pl-4">
-                <Text className="py-3.5 font-mono text-sm text-fog-500">https://</Text>
-                <TextInput
-                  value={host}
-                  onChangeText={(value) => setHost(stripScheme(value))}
-                  placeholder="mint.tailnet.ts.net"
-                  placeholderTextColor="#626C7D"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  inputMode="url"
-                  className="flex-1 py-3.5 font-mono text-sm text-fog-100"
-                />
-              </View>
-              <Text className="mt-1.5 text-xs text-fog-500">
-                Type the host name only. The https:// part is already there.
-              </Text>
-            </View>
-          ) : null}
-        </Card>
+        {/* 1. The host */}
+        <SettingSection title="Host">
+          <SettingRow
+            icon={<Server size={18} color={colors.fog400} />}
+            title={hostName}
+            subtitle="The laptop Latch controls"
+            accessory={statusDot}
+          />
+          <SettingRow
+            icon={<RefreshCw size={18} color={colors.fog400} />}
+            title="Switch host"
+            subtitle="Pick another laptop in your tailnet"
+            onPress={onSwitchHost}
+            disabled={!onSwitchHost}
+          />
+          <SettingRow
+            icon={<KeyRound size={18} color={colors.fog400} />}
+            title="Connection details"
+            subtitle="Address, token and test"
+            onPress={() => {
+              setError(null);
+              setNotice(null);
+              setSheet('details');
+            }}
+          />
+        </SettingSection>
 
         {error ? (
-          <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">
-            <Ionicons name="warning-outline" size={18} color="#F26D6D" />
-            <Text className="ml-3 flex-1 text-sm text-fog-300">{error}</Text>
-          </View>
+          <Text accessibilityLiveRegion="polite" className="mt-3 px-1 text-[13px] text-rose-400">
+            {error}
+          </Text>
         ) : null}
-
         {notice ? (
-          <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">
-            <Ionicons name="checkmark-circle-outline" size={18} color="#59E0B0" />
-            <Text className="ml-3 flex-1 text-sm text-fog-300">{notice}</Text>
-          </View>
+          <Text accessibilityLiveRegion="polite" className="mt-3 px-1 text-[13px] text-mint-300">
+            {notice}
+          </Text>
         ) : null}
 
-        <View className="mt-6">
-          <ActionButton label="Save and connect" onPress={save} loading={busy} />
+        {/* 2. The embedded tailnet */}
+        <SettingSection
+          title="Embedded tailnet"
+          footer={
+            <Text className="text-[11px] leading-4 text-fog-500">
+              Tailscale runs inside Latch. Keep the Tailscale app off, so only one node runs for
+              this phone.
+            </Text>
+          }
+        >
+          <SettingRow
+            icon={<ShieldCheck size={18} color={colors.fog400} />}
+            title="Node"
+            subtitle={
+              !supported
+                ? 'This build has no embedded tailnet.'
+                : nodeConnected
+                  ? `${status.hostname || 'latch-phone'} · ${status.selfIP || 'no address'}`
+                  : 'Sign in once, then the node stays signed in.'
+            }
+            accessory={supported ? statusDot : undefined}
+          />
+          {supported && view.showSignIn ? (
+            <SettingRow
+              icon={<Link2 size={18} color={colors.fog400} />}
+              title="Sign in to Tailscale"
+              subtitle="Opens the Tailscale page in your browser"
+              onPress={() => void signIn()}
+              busy={nodeBusy}
+            />
+          ) : null}
+          {supported && !view.showSignIn ? (
+            <SettingToggleRow
+              icon={<ShieldCheck size={18} color={colors.fog400} />}
+              title="Node on"
+              subtitle="Keeps the phone reachable after you close Latch"
+              value={view.on}
+              busy={nodeBusy}
+              onValueChange={(next) => void runNode(next)}
+            />
+          ) : null}
+          {supported && view.showSignOut ? (
+            <View className="px-4 pb-4 pt-4">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Sign Out of Tailnet"
+                accessibilityState={{ disabled: signingOut, busy: signingOut }}
+                disabled={signingOut}
+                onPress={confirmSignOut}
+                android_ripple={{ color: '#3A1E22' }}
+                className="min-h-[48px] flex-row items-center justify-center rounded-xl border border-rose-400 bg-rose-400/10 px-4"
+              >
+                {signingOut ? (
+                  <ActivityIndicator color={colors.rose400} />
+                ) : (
+                  <>
+                    <LogOut size={18} color={colors.rose400} />
+                    <Text className="ml-2 text-[15px] font-semibold text-rose-400">
+                      Sign Out of Tailnet
+                    </Text>
+                  </>
+                )}
+              </Pressable>
+            </View>
+          ) : null}
+        </SettingSection>
+
+        {/* 3. This phone and the host pairing */}
+        <SettingSection title="This phone">
+          {hasSavedLogin ? (
+            <SettingRow
+              icon={<Smartphone size={18} color={colors.fog400} />}
+              title="Remove the saved login"
+              subtitle="Forgets the laptop password on this phone"
+              onPress={removeSavedLogin}
+              busy={removingLogin}
+              destructive
+              accessibilityLabel="Remove the saved login"
+            />
+          ) : null}
+          <SettingRow
+            icon={<Server size={18} color={colors.fog400} />}
+            title="Unpair this host"
+            subtitle="Erases the saved address and token"
+            onPress={unpair}
+            destructive
+          />
+        </SettingSection>
+
+        {/* 4. About */}
+        <SettingSection title="About">
+          <SettingRow
+            icon={<Info size={18} color={colors.fog400} />}
+            title={`Latch ${APP_VERSION}`}
+            subtitle={
+              IS_BETA
+                ? 'Beta build. Install a new APK by hand.'
+                : checkingForUpdates
+                  ? 'Looking for a newer release…'
+                  : 'Stable build. Tap to look for a newer release.'
+            }
+            onPress={!IS_BETA && onCheckForUpdates ? onCheckForUpdates : undefined}
+            disabled={checkingForUpdates}
+            busy={!IS_BETA && checkingForUpdates}
+            value={IS_BETA ? 'Beta' : undefined}
+          />
+          <SettingRow
+            icon={<Terminal size={18} color={colors.fog400} />}
+            title="Set up the host laptop"
+            subtitle="Tailscale, the daemon and the token"
+            onPress={() => setSheet('guide')}
+          />
+        </SettingSection>
+
+        {updateNote ? (
+          <Text className="mt-3 px-1 text-[13px] text-fog-400">{updateNote}</Text>
+        ) : null}
+      </ScrollView>
+
+      <SettingSheet
+        visible={sheet === 'details'}
+        title="Connection details"
+        onClose={() => setSheet(null)}
+      >
+        <Text className="text-[13px] leading-5 text-fog-400">
+          The token is kept in the Android Keystore. Save tests the host before it replaces a
+          working setup.
+        </Text>
+
+        <Text className="mt-5 text-[11px] uppercase tracking-[2px] text-fog-500">Name</Text>
+        <TextInput
+          value={label}
+          onChangeText={setLabel}
+          placeholder="Mint host"
+          placeholderTextColor={colors.fog500}
+          className={FIELD_CLASS}
+        />
+
+        <Text className="mt-4 text-[11px] uppercase tracking-[2px] text-fog-500">Host</Text>
+        <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pl-4">
+          <Text className="py-3.5 font-mono text-sm text-fog-500">https://</Text>
+          <TextInput
+            value={host}
+            onChangeText={(value) => setHost(stripScheme(value))}
+            placeholder="mint.tailnet.ts.net"
+            placeholderTextColor={colors.fog500}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            inputMode="url"
+            className="flex-1 py-3.5 font-mono text-sm text-fog-100"
+          />
+        </View>
+        <Text className="mt-1.5 text-xs text-fog-500">The host name only. https:// is fixed.</Text>
+
+        <Text className="mt-4 text-[11px] uppercase tracking-[2px] text-fog-500">Token</Text>
+        <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pr-2">
+          <TextInput
+            value={token}
+            onChangeText={setToken}
+            placeholder="token from the host env file"
+            placeholderTextColor={colors.fog500}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry={!showToken}
+            className="flex-1 px-4 py-3.5 font-mono text-sm text-fog-100"
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={showToken ? 'Hide token' : 'Show token'}
+            onPress={() => setShowToken((value) => !value)}
+            className="h-10 w-10 items-center justify-center"
+          >
+            {showToken ? (
+              <EyeOff size={18} color={colors.fog400} />
+            ) : (
+              <Eye size={18} color={colors.fog400} />
+            )}
+          </Pressable>
+        </View>
+
+        <View className="mt-5">
+          <ActionButton label="Save" onPress={() => void save()} loading={busy} />
         </View>
         <View className="mt-3">
           <ActionButton
             label={testing ? 'Testing…' : 'Test connection'}
-            onPress={test}
+            onPress={() => void test()}
             variant="ghost"
             loading={testing}
           />
         </View>
+      </SettingSheet>
 
-        {initial ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={unpair}
-            className="mt-5 items-center py-2"
-          >
-            <Text className="text-sm text-rose-400">Unpair this host</Text>
-          </Pressable>
-        ) : null}
+      <SettingSheet
+        visible={sheet === 'guide'}
+        title="Set up the host laptop"
+        onClose={() => setSheet(null)}
+      >
+        <Text className="text-sm leading-5 text-fog-300">
+          1. Install Tailscale on the laptop and sign in to the same tailnet.
+        </Text>
+        <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
+          https://tailscale.com/download/linux
+        </Text>
 
-        {hasSavedLogin ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Remove the saved login"
-            disabled={removingLogin}
-            onPress={removeSavedLogin}
-            className="mt-1 items-center py-2"
-          >
-            <Text className="text-sm text-rose-400">
-              {removingLogin ? 'Removing…' : 'Remove the saved login'}
-            </Text>
-          </Pressable>
-        ) : null}
+        <Text className="mt-4 text-sm leading-5 text-fog-300">
+          2. Start the daemon on 127.0.0.1:8765 and keep HTTPS Serve running. Serve needs root, so
+          use sudo once.
+        </Text>
+        <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
+          {'sudo tailscale serve --bg --https=443 \\\n  http://127.0.0.1:8765'}
+        </Text>
 
-        <TailnetCard />
+        <Text className="mt-4 text-sm leading-5 text-fog-300">
+          3. Copy the token from the host env file, then paste it under Connection details.
+        </Text>
+        <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
+          ~/.config/host-control/env
+        </Text>
 
-        <Card className="mt-8">
-          <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">
-            On the Mint laptop
-          </Text>
-          <View className="mt-3">
-            <Text className="text-sm leading-5 text-fog-300">
-              1. Install Tailscale on the laptop and sign in to your tailnet:
-            </Text>
-            <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
-              https://tailscale.com/download/linux
-            </Text>
-            <Text className="mt-3 text-sm leading-5 text-fog-300">
-              2. Start the daemon on 127.0.0.1:8765 and keep HTTPS Serve running.
-              Serve needs root, so use sudo once:
-            </Text>
-            <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
-              {'sudo tailscale serve --bg --https=443 \\\n  http://127.0.0.1:8765'}
-            </Text>
-            <Text className="mt-3 text-sm leading-5 text-fog-300">
-              3. Copy the token from the host env file:
-            </Text>
-            <Text className="mt-2 rounded-xl bg-ink-800 p-3 font-mono text-[11px] leading-4 text-fog-300">
-              ~/.config/host-control/env
-            </Text>
-            <Text className="mt-3 text-sm leading-5 text-fog-300">
-              4. Sign in once in the tailnet card below, then save.
-            </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open connection details"
+          onPress={() => setSheet('details')}
+          className="mt-5 min-h-[48px] flex-row items-center justify-center rounded-xl bg-mint-400 px-4"
+        >
+          <Text className="text-[15px] font-semibold text-ink-950">Open connection details</Text>
+          <View className="ml-1">
+            <ChevronRight size={18} color={colors.ink950} />
           </View>
-        </Card>
-
-        <Card className="mt-6">
-          <View className="flex-row items-center justify-between">
-            <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">App version</Text>
-            {IS_BETA ? (
-              <View className="rounded-full border border-amber-400 px-2.5 py-0.5">
-                <Text className="text-[10px] uppercase tracking-[2px] text-amber-400">Beta</Text>
-              </View>
-            ) : null}
-          </View>
-          <Text className="mt-3 font-mono text-sm text-fog-100">Latch {APP_VERSION}</Text>
-          <Text className="mt-2 text-sm leading-5 text-fog-400">
-            {IS_BETA
-              ? 'Beta build. It does not listen for official releases. Install a new APK by hand.'
-              : 'Stable build. Latch looks for a newer official release once a day, after midnight.'}
-          </Text>
-          {!IS_BETA && onCheckForUpdates ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={checkingForUpdates}
-              onPress={onCheckForUpdates}
-              className="mt-4 flex-row items-center"
-            >
-              {checkingForUpdates ? (
-                <ActivityIndicator color="#59E0B0" size="small" />
-              ) : (
-                <Text className="text-sm text-mint-400">Check for updates</Text>
-              )}
-            </Pressable>
-          ) : null}
-          {updateNote ? (
-            <Text className="mt-3 text-sm text-fog-400">{updateNote}</Text>
-          ) : null}
-        </Card>
-
-        {busy || testing ? (
-          <View className="mt-6 items-center">
-            <ActivityIndicator color="#59E0B0" />
-          </View>
-        ) : null}
-      </ScrollView>
-    </KeyboardAvoidingView>
+        </Pressable>
+      </SettingSheet>
+    </View>
   );
 }
