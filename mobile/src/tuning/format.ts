@@ -29,6 +29,48 @@ export function formatRpm(value: number | null): string {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
 }
 
+const EFFECT_LABEL: Record<string, string> = {
+  static: 'Static',
+  breathe: 'Breathe',
+  cycle: 'Cycle',
+  rainbow: 'Rainbow',
+  star: 'Star',
+  rain: 'Rain',
+  highlight: 'Highlight',
+  laser: 'Laser',
+  ripple: 'Ripple',
+  strobe: 'Strobe',
+  comet: 'Comet',
+  flash: 'Flash',
+  zones: 'Zones',
+  keys: 'Per key',
+  heatmap: 'CPU heat',
+  gpu: 'GPU mode',
+  battery: 'Battery',
+};
+
+/** "heatmap" -> "CPU heat". An unknown effect keeps its own name. */
+export function effectLabel(name: string | null | undefined): string {
+  if (!name) {
+    return 'Unknown';
+  }
+  return EFFECT_LABEL[name] ?? modeLabel(name);
+}
+
+/** "next_mode" and "next" both read as "next". */
+export function keyAction(value: string | null | undefined): string {
+  if (!value) {
+    return 'none';
+  }
+  if (value.startsWith('next')) {
+    return 'next';
+  }
+  if (value.startsWith('open')) {
+    return 'open';
+  }
+  return 'none';
+}
+
 /** [255, 0, 0] -> "#ff0000". */
 export function formatColor(color: number[] | null): string {
   if (!color || color.length < 3) {

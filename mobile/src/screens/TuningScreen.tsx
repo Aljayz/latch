@@ -22,9 +22,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { applyTuning, describeError, fetchTuning } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import { Card } from '../components/Card';
+import { Chips } from '../components/Chips';
 import { Segmented, type SegmentOption } from '../components/Segmented';
 import { StatusToast, type ToastMessage } from '../components/StatusToast';
-import { formatColor, formatRpm, modeHint, modeLabel } from '../tuning/format';
+import {
+  effectLabel,
+  formatColor,
+  formatRpm,
+  keyAction,
+  modeHint,
+  modeLabel,
+} from '../tuning/format';
 import type { HostConfig, TuningAction, TuningStatus } from '../types';
 
 const POLL_MS = 12_000;
@@ -344,7 +352,7 @@ export function TuningScreen({ config }: Props) {
                 <View className="mt-4 flex-row items-center justify-between border-t border-ink-700 pt-4">
                   <View className="flex-row items-center">
                     <Palette size={14} color="#8A94A6" />
-                    <Text className="ml-2 text-sm text-fog-300">Keyboard effect</Text>
+                    <Text className="ml-2 text-sm text-fog-300">Effect</Text>
                   </View>
                   <View className="flex-row items-center">
                     {status.aura.color ? (
@@ -354,13 +362,78 @@ export function TuningScreen({ config }: Props) {
                       />
                     ) : null}
                     <Text className="text-sm text-fog-100">
-                      {status.aura.mode ? modeLabel(status.aura.mode) : 'Off'}
+                      {status.aura.mode ? effectLabel(status.aura.mode) : 'Off'}
                     </Text>
                   </View>
                 </View>
               ) : null}
-              <Text className="mt-3 text-xs text-fog-500">
-                Aura effects and colors are set in the Boreas app. Latch shows the active effect.
+              {capabilities.aura && status.aura.device && status.aura.modes.length > 0 ? (
+                <Chips
+                  options={status.aura.modes.map((name) => ({
+                    value: name.toLowerCase(),
+                    label: effectLabel(name.toLowerCase()),
+                  }))}
+                  value={status.aura.mode?.toLowerCase() ?? null}
+                  onChange={(value) => change('auraEffect', 'auraEffect', value)}
+                  disabled={pending !== null}
+                />
+              ) : null}
+              {capabilities.auraSpeed && status.aura.device ? (
+                <>
+                  <Text className="mt-3 text-[11px] uppercase tracking-[2px] text-fog-500">
+                    Speed
+                  </Text>
+                  <Segmented
+                    options={[
+                      { value: 'slow', label: 'Slow' },
+                      { value: 'normal', label: 'Normal' },
+                      { value: 'fast', label: 'Fast' },
+                    ]}
+                    value={status.aura.speed?.toLowerCase() ?? null}
+                    onChange={(value) => change('auraSpeed', 'auraSpeed', value)}
+                    disabled={pending !== null}
+                  />
+                  <Text className="mt-3 text-xs leading-5 text-fog-500">
+                    Speed changes how fast the current effect moves. The colors come from the
+                    Boreas app.
+                  </Text>
+                </>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {capabilities?.keyActions ? (
+            <Card className="mt-4">
+              <SectionTitle icon={<Keyboard size={14} color="#8A94A6" />} title="Keys" />
+              <Text className="mt-2 text-sm leading-5 text-fog-400">
+                The two keys on the keyboard that Boreas listens for. A mode change here follows
+                the same keys as the laptop.
+              </Text>
+              <Text className="mt-4 text-[11px] uppercase tracking-[2px] text-fog-500">ROG key</Text>
+              <Segmented
+                options={[
+                  { value: 'open', label: 'Boreas' },
+                  { value: 'next', label: 'Next mode' },
+                  { value: 'none', label: 'Off' },
+                ]}
+                value={keyAction(status.rogKey)}
+                onChange={(value) => change('rogKey', 'rogKey', value)}
+                disabled={pending !== null}
+              />
+              <Text className="mt-4 text-[11px] uppercase tracking-[2px] text-fog-500">Fan key</Text>
+              <Segmented
+                options={[
+                  { value: 'next', label: 'Next mode' },
+                  { value: 'none', label: 'Off' },
+                ]}
+                value={keyAction(status.fanKey)}
+                onChange={(value) => change('fanKey', 'fanKey', value)}
+                disabled={pending !== null}
+              />
+              <Text className="mt-3 text-xs leading-5 text-fog-500">
+                {status.keysListening
+                  ? 'Boreas is listening for both keys now.'
+                  : 'Boreas is not listening for these keys. Start it on the laptop to use them.'}
               </Text>
             </Card>
           ) : null}

@@ -227,6 +227,17 @@ export function unlockHost(config: HostConfig): Promise<{
   return request<{ unlocked: boolean; method: string }>(config, '/unlock', { method: 'POST' });
 }
 
+export type LogoutResult = {
+  loggedOut: boolean;
+  method: string;
+  timestamp: string;
+};
+
+/** End the desktop session on the host. The laptop shows its login screen. */
+export function logoutHost(config: HostConfig): Promise<LogoutResult> {
+  return request<LogoutResult>(config, '/logout', { method: 'POST' });
+}
+
 export type PowerResult = {
   scheduled: boolean;
   action: 'reboot' | 'shutdown';

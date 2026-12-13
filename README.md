@@ -212,10 +212,11 @@ In the Tailscale admin console, find the phone under **Machines** and choose
 | GET    | `/time`   | bearer | Seconds the screensaver has been active     |
 | POST   | `/lock`   | bearer | Locks the session; 503 on Wayland or D-Bus  |
 | POST   | `/unlock` | bearer | Unlocks the session; 403 when turned off, 429 when too soon |
+| POST   | `/logout` | bearer | Ends the desktop session; 503 before login  |
 | POST   | `/reboot` | bearer | Queues a reboot; 202 Accepted                |
 | POST   | `/shutdown` | bearer | Queues a power off; 202 Accepted          |
 | GET    | `/tuning` | bearer | Boreas mode, temps, fans, keyboard light    |
-| POST   | `/tuning` | bearer | One allowlisted Boreas command              |
+| POST   | `/tuning` | bearer | One allowlisted Boreas command, e.g. mode, `auraEffect`, `auraSpeed`, `rogKey`, `fanKey` |
 | GET    | `/media`  | bearer | Player, track and output volume             |
 | POST   | `/media`  | bearer | One allowlisted player or volume command    |
 | GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting    |

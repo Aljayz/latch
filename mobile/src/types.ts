@@ -70,7 +70,19 @@ export type TuningStatus = {
   fans: { cpu: number | null; gpu: number | null };
   temps: { cpu: number | null; gpu: number | null };
   keyboard: { brightness: number | null; max: number };
-  aura: { device: boolean; mode: string | null; color: number[] | null; oneColor: boolean; modes: string[] };
+  aura: {
+    device: boolean;
+    mode: string | null;
+    color: number[] | null;
+    speed: string | null;
+    oneColor: boolean;
+    modes: string[];
+  };
+  /** The action the ROG key runs, e.g. "open" or "next_mode". */
+  rogKey: string | null;
+  /** The action the fan key runs, e.g. "next_mode" or "none". */
+  fanKey: string | null;
+  keysListening: boolean;
   cpuTemp: { min: number | null; max: number | null; target: number | null; state: string | null };
   gpu: string | null;
   fanCurves: string[];
@@ -84,10 +96,21 @@ export type TuningStatus = {
     gpuMode: boolean;
     fanCurves: boolean;
     aura: boolean;
+    auraSpeed: boolean;
+    keyActions: boolean;
   };
 };
 
-export type TuningAction = 'mode' | 'keyboard' | 'charge' | 'cpuTemp' | 'gpu';
+export type TuningAction =
+  | 'mode'
+  | 'keyboard'
+  | 'charge'
+  | 'cpuTemp'
+  | 'gpu'
+  | 'auraEffect'
+  | 'auraSpeed'
+  | 'rogKey'
+  | 'fanKey';
 
 export type MediaCapability = {
   supported: boolean;

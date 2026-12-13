@@ -29,6 +29,19 @@ func TestBuildRequestPostsAJsonBody(t *testing.T) {
 	}
 }
 
+// The dashboard and the tuning screen call these, so a missing path would
+// break a feature that the daemon already serves.
+func TestBuildRequestAcceptsTheControlPaths(t *testing.T) {
+	paths := []string{"/logout", "/media", "/tuning", "/schedule", "/schedule/cancel"}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			if _, err := buildRequest("POST", "https://mint.tailnet.ts.net"+path, "", `{}`); err != nil {
+				t.Fatalf("buildRequest(%s): %v", path, err)
+			}
+		})
+	}
+}
+
 func TestBuildRequestAcceptsTheLoginPaths(t *testing.T) {
 	paths := []string{
 		"/login",

@@ -21,14 +21,18 @@ const (
 // allowedPaths is the full set of laptop routes the app may call. A route is
 // here only when the laptop has a fixed handler for it.
 var allowedPaths = map[string]bool{
-	"/health":   true,
-	"/status":   true,
-	"/time":     true,
-	"/lock":     true,
-	"/unlock":   true,
-	"/reboot":   true,
-	"/shutdown": true,
-	"/tuning":   true,
+	"/health":          true,
+	"/status":          true,
+	"/time":            true,
+	"/lock":            true,
+	"/unlock":          true,
+	"/logout":          true,
+	"/reboot":          true,
+	"/shutdown":        true,
+	"/tuning":          true,
+	"/media":           true,
+	"/schedule":        true,
+	"/schedule/cancel": true,
 	// Log in at the greeter, with the password or with a passkey.
 	"/login":                          true,
 	"/login/passkey":                  true,

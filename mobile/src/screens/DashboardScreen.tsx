@@ -4,6 +4,7 @@ import {
   Lock,
   LockOpen,
   LogIn,
+  LogOut,
   Plug,
   Power,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   describeError,
   fetchStatus,
   lockHost,
+  logoutHost,
   rebootHost,
   shutdownHost,
   unlockHost,
@@ -38,6 +40,7 @@ import { ModeChip } from '../components/ModeChip';
 import { ScheduleCard } from '../components/ScheduleCard';
 import { StatCell } from '../components/StatCell';
 import { useTailnetStatus } from '../network/tailnetStatus';
+import { isTailnetAvailable, useNodeStatus } from '../network/tailnetNode';
 import { requireDeviceUnlock } from '../security/deviceAuth';
 import type { HostConfig, HostStatus } from '../types';
 
@@ -78,11 +81,15 @@ type Props = {
 
 export function DashboardScreen({ config, onOpenSettings }: Props) {
   const tailnet = useTailnetStatus(config);
+  // The node is separate from the host: it can be off while a host is saved.
+  const [node] = useNodeStatus(5000);
+  const nodeOff = isTailnetAvailable() && !node.on;
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [locking, setLocking] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [powerBusy, setPowerBusy] = useState<PowerAction | null>(null);
   const [power, setPower] = useState<PendingPower | null>(null);
@@ -179,6 +186,40 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
       ],
     );
   }, [config.label, doUnlock]);
+
+  const doLogout = useCallback(async () => {
+    setLoggingOut(true);
+    try {
+      const check = await requireDeviceUnlock('Confirm laptop log out');
+      if (!check.ok) {
+        if (check.message !== 'Cancelled.') {
+          Alert.alert('Not sent', check.message);
+        }
+        return;
+      }
+      const result = await logoutHost(config);
+      if (!result.loggedOut) {
+        throw new Error('The host did not end the session.');
+      }
+      await refresh();
+      Alert.alert('Logged out', `${config.label} is back at the login screen.`);
+    } catch (err) {
+      Alert.alert('Could not log out', describeError(err));
+    } finally {
+      setLoggingOut(false);
+    }
+  }, [config, refresh]);
+
+  const askLogout = useCallback(() => {
+    Alert.alert(
+      'Log out of the laptop?',
+      `${config.label} closes the desktop session and shows its login screen. Open apps close.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Log out', style: 'destructive', onPress: () => void doLogout() },
+      ],
+    );
+  }, [config.label, doLogout]);
 
   const askLock = useCallback(() => {
     Alert.alert('Lock the host screen?', `This locks ${config.label} right now.`, [
@@ -298,6 +339,16 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         {config ? <ModeChip config={config} /> : null}
       </View>
 
+      {nodeOff ? (
+        <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">
+          <Ionicons name="cloud-offline-outline" size={18} color="#F2C14E" />
+          <Text className="ml-3 flex-1 text-sm text-fog-300">
+            The embedded tailnet is off. Turn the node on in Settings to reach {config.label}.
+            Your Tailscale sign-in is kept.
+          </Text>
+        </View>
+      ) : null}
+
       {error ? (
         <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">
           <Ionicons name="warning-outline" size={18} color="#F2C14E" />
@@ -403,6 +454,18 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
             disabled={lockUnavailable}
             icon={<Lock size={18} color="#0A0C10" />}
           />
+        )}
+        {noSession ? null : (
+          <View className="mt-3">
+            <ActionButton
+              label="Log out"
+              onPress={askLogout}
+              loading={loggingOut}
+              disabled={loggingOut}
+              variant="ghost"
+              icon={<LogOut size={18} color="#F2F5F9" />}
+            />
+          </View>
         )}
       </View>
 
