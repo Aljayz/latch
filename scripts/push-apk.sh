@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Copy the newest built APK to the phone over MTP.
+# Older Latch APKs in the same folder are removed first, so the phone keeps
+# only the new one.
 #
 # The newest APK is the one with the highest version in its file name, so an
 # older build that was copied again cannot win. No file name is needed.
@@ -40,6 +42,24 @@ if ! gio list "$base" >/dev/null 2>&1; then
   printf 'Making the folder %s on the phone.\n' "$folder"
   gio mkdir "$base"
 fi
+
+# Remove every older Latch APK in this folder, so only the new one stays.
+# A failed remove is not fatal: the copy still has to work.
+while IFS= read -r old; do
+  old=${old%/}
+  case "$old" in
+    Latch-v*-mobile.apk) ;;
+    *) continue ;;
+  esac
+  if [ "$old" = "$name" ]; then
+    continue
+  fi
+  if gio remove "$base/$old"; then
+    printf 'Removed old %s from the phone.\n' "$old"
+  else
+    printf 'Could not remove old %s.\n' "$old" >&2
+  fi
+done < <(gio list "$base" 2>/dev/null || true)
 
 size=$(du -h "$apk" | cut -f1)
 printf 'Sending %s (%s) to %s\n' "$name" "$size" "$folder"
