@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Copy the newest built APK to the phone over MTP.
+#
+# The newest APK is the one with the highest version in its file name, so an
+# older build that was copied again cannot win. No file name is needed.
+#
+# Use:  ./scripts/push-apk.sh [folder]
+# The folder is made on the phone when it is missing.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+device=${LATCH_PHONE:-Xiaomi_REDMI_15C_99IFEQINKZCIR8VO}
+folder=${1:-personal-projects}
+base="mtp://$device/Internal%20shared%20storage/$folder"
+
+# Pick the APK with the highest version, not the newest file on disk.
+apk=$(ls -1 "$root"/Latch-v*-mobile.apk 2>/dev/null |
+  sed -E 's#.*/Latch-v([0-9]+(\.[0-9]+)*)-.*#\1 &#' |
+  sort -V | tail -1 | cut -d' ' -f2-) || true
+if [ -z "${apk:-}" ]; then
+  printf 'No APK in %s. Build one with ./scripts/build-local-apk.sh first.\n' "$root" >&2
+  exit 1
+fi
+name=$(basename "$apk")
+
+command -v gio >/dev/null 2>&1 || {
+  printf 'gio is missing. Install gvfs with: sudo apt install gvfs-backends\n' >&2
+  exit 1
+}
+
+# The phone must be plugged in and unlocked, or the mount is not there.
+if ! gio list "mtp://$device/" >/dev/null 2>&1; then
+  printf 'Cannot reach the phone at %s.\n' "$device" >&2
+  printf 'Plug it in, unlock it, and choose "File transfer" on the phone.\n' >&2
+  exit 1
+fi
+
+# A folder that is already there makes gio mkdir fail, so only add a missing one.
+if ! gio list "$base" >/dev/null 2>&1; then
+  printf 'Making the folder %s on the phone.\n' "$folder"
+  gio mkdir "$base"
+fi
+
+size=$(du -h "$apk" | cut -f1)
+printf 'Sending %s (%s) to %s\n' "$name" "$size" "$folder"
+gio copy -p "$apk" "$base/"
+
+# gio copy can end quietly on a full phone, so look for the file afterwards.
+if gio list "$base" | grep -Fxq "$name"; then
+  printf 'Done. %s is in %s on the phone.\n' "$name" "$folder"
+else
+  printf 'The copy did not land. Check the free space on the phone.\n' >&2
+  exit 1
+fi
