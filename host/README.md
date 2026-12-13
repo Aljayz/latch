@@ -102,7 +102,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
 cp battery.py screensaver.py session.py power.py tuning.py \
-  login.py media.py schedule.py app.py ~/.local/share/latchd/
+  login.py media.py schedule.py app.py VERSION ~/.local/share/latchd/
 cp env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \

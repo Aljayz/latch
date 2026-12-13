@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const file = join(root, 'mobile', 'app.json')
+// The host daemon reports this same version in /health. It has no app.json, so
+// keep a plain text copy beside its code. This script is the only writer.
+const hostVersionFile = join(root, 'host', 'VERSION')
 
 let raw = ''
 let channel = ''
@@ -54,6 +57,7 @@ if (channel) {
   json.expo.extra = { ...json.expo.extra, channel }
 }
 writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`)
+writeFileSync(hostVersionFile, `${version}\n`)
 
 console.log(
   `app.json: version ${oldVersion} -> ${version}, versionCode ${oldCode} -> ${versionCode}` +

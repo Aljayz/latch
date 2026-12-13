@@ -98,10 +98,9 @@ install -m 0755 "$binary" "$stage/usr/lib/latch/latch-setup"
 install -m 0755 "$app/latch-setup-root" "$stage/usr/lib/latch/latch-setup-root"
 ln -s /usr/lib/latch/latch-setup "$stage/usr/bin/latch-setup"
 
-cp "$root/host/"*.py "$root/host/env.example" "$stage/usr/lib/latch/host/"
+cp "$root/host/"*.py "$root/host/env.example" "$root/host/VERSION" \
+  "$stage/usr/lib/latch/host/"
 cp -r "$root/host/systemd" "$root/host/polkit" "$stage/usr/lib/latch/host/"
-# The vendored WebAuthn package. Pure Python, so no wheels to build.
-cp -r "$root/host/vendor" "$stage/usr/lib/latch/host/"
 
 # The version and the channel the window shows, and whether it looks for updates.
 printf 'version=%s\nchannel=%s\n' "$version" "$channel" \

@@ -27,7 +27,22 @@ import screensaver
 import tuning as tuning_module
 from battery import read_battery
 
-VERSION = "1.5.1"
+
+
+def _version() -> str:
+    """The version this host carries: the VERSION file beside app.py.
+
+    scripts/set-app-version.mjs writes that file from mobile/app.json, so the
+    daemon and the phone app always report the same number.
+    """
+    try:
+        text = Path(__file__).with_name("VERSION").read_text().strip()
+    except OSError:
+        return "unknown"
+    return text or "unknown"
+
+
+VERSION = _version()
 UNLOCK_COOLDOWN = float(os.environ.get("LATCH_UNLOCK_COOLDOWN", "2"))
 POWER_COOLDOWN = float(os.environ.get("LATCH_POWER_COOLDOWN", "5"))
 DEFAULT_ENV_FILE = Path.home() / ".config/host-control/env"

@@ -40,6 +40,7 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/latch-login.py`                | Root helper: checks the password, types it     |
 | `host/polkit/10-latch-power.rules`   | Lets the desktop user run the power actions     |
 | `host/app.py`                        | HTTP API on `127.0.0.1:8765`                    |
+| `host/VERSION`                       | Version both the daemon and the app report      |
 | `host/tailscale/policy.hujson`       | Tag, grant and policy tests                     |
 | `mobile/`                             | Expo / React Native Android client             |
 | `desktop/`                           | Tauri v2 laptop app (Rust + React + Tailwind)  |
@@ -55,7 +56,7 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 mkdir -p ~/.local/share/latchd ~/.config/host-control
 cp host/battery.py host/screensaver.py host/session.py host/power.py \
   host/tuning.py host/media.py host/schedule.py host/login.py host/app.py \
-  ~/.local/share/latchd/
+  host/VERSION ~/.local/share/latchd/
 cp host/env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \

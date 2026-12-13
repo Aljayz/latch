@@ -19,7 +19,7 @@ use crate::model::{OptionalTool, Snapshot, State, Update};
 
 const GITHUB_LATEST: &str = "https://api.github.com/repos/Aljayz/latch/releases/latest";
 const CHECK_SECONDS: u64 = 24 * 60 * 60;
-const HOST_FILES: [&str; 10] = [
+const HOST_FILES: [&str; 11] = [
     "app.py",
     "battery.py",
     "latch-login.py",
@@ -30,6 +30,7 @@ const HOST_FILES: [&str; 10] = [
     "screensaver.py",
     "session.py",
     "tuning.py",
+    "VERSION",
 ];
 
 pub fn home() -> PathBuf {
