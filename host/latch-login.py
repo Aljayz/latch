@@ -24,6 +24,7 @@ import time
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
+import logging
 from typing import Callable
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -42,7 +43,7 @@ WAIT_SECONDS = 20.0
 POLL_SECONDS = 0.5
 COMMAND_TIMEOUT = 4
 
-log = __import__("logging").getLogger("latch-login")
+log = logging.getLogger("latch-login")
 
 
 # --------------------------------------------------------------------------
@@ -329,12 +330,23 @@ def handle(request: dict, deps: Deps | None = None) -> dict:
 
 
 def main() -> int:
+    logging.basicConfig(
+        level=logging.INFO, stream=sys.stderr, format="latch-login: %(message)s"
+    )
     line = sys.stdin.readline()
     try:
         request = json.loads(line or "{}")
     except ValueError:
         request = {}
-    reply = handle(request)
+    try:
+        reply = handle(request)
+    except Exception:
+        # Always answer: a crashing helper reads on the other side as silence.
+        log.exception("the request failed")
+        reply = {"ok": False, "code": "not-ready", "detail": "the helper hit an error"}
+    action = request.get("action") if isinstance(request, dict) else None
+    if action != "status":
+        log.info("%s: %s", action or "empty", reply.get("code") or "ok")
     sys.stdout.write(json.dumps(reply) + "\n")
     sys.stdout.flush()
     return 0

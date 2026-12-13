@@ -230,6 +230,63 @@ def test_login_wrong_password_is_401_and_counts(tmp_path, rp_env):
     assert service_instance.attempts.left() == 2
 
 
+class SilentHelper(FakeHelper):
+    """The helper that types the password but never answers latchd."""
+
+    def login(self, password=None):
+        self.asked = password
+        raise login.LoginError("the login helper sent nothing")
+
+
+def test_a_silent_helper_with_a_new_session_is_success(tmp_path, rp_env):
+    """The greeter logged in, but the answer was lost. The session is the truth."""
+    helper = SilentHelper(
+        status={"ok": True, "greeter": False, "hasPassword": False, "sessionType": "x11"}
+    )
+    service_instance = service(tmp_path, helper)
+
+    status, body = service_instance.login({"password": "right"})
+
+    assert status == 200
+    assert body["loggedIn"] is True
+
+
+def test_a_silent_helper_without_a_session_is_503(tmp_path, rp_env):
+    service_instance = service(tmp_path, SilentHelper())
+
+    status, body = service_instance.login({"password": "right"})
+
+    assert status == 503
+    assert body["code"] == "login-unavailable"
+
+
+def test_a_confused_helper_with_a_new_session_is_success(tmp_path, rp_env):
+    """An answer we do not know, but the laptop is logged in: say so."""
+    helper = FakeHelper(
+        reply={"ok": False, "code": "not-ready"},
+        status={"ok": True, "greeter": False, "sessionType": "x11"},
+    )
+    service_instance = service(tmp_path, helper)
+
+    status, body = service_instance.login({"password": "right"})
+
+    assert status == 200
+    assert body["loggedIn"] is True
+
+
+def test_a_wrong_password_stays_wrong_when_a_session_exists(tmp_path, rp_env):
+    helper = FakeHelper(
+        reply={"ok": False, "code": "bad-password"},
+        status={"ok": True, "greeter": False, "sessionType": "x11"},
+    )
+    service_instance = service(tmp_path, helper)
+
+    status, body = service_instance.login({"password": "wrong"})
+
+    assert status == 401
+    assert body["code"] == "bad-password"
+
+
 def test_login_rate_limited_after_three(tmp_path, rp_env):
     helper = FakeHelper(reply={"ok": False, "code": "bad-password"})
     service_instance = service(tmp_path, helper)

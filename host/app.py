@@ -30,7 +30,7 @@ import screensaver
 import tuning as tuning_module
 from battery import read_battery
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 UNLOCK_COOLDOWN = float(os.environ.get("LATCH_UNLOCK_COOLDOWN", "2"))
 POWER_COOLDOWN = float(os.environ.get("LATCH_POWER_COOLDOWN", "5"))
 DEFAULT_ENV_FILE = Path.home() / ".config/host-control/env"
@@ -319,6 +319,29 @@ class HostService:
             "code": "login-unavailable",
         }
 
+    # Answers that mean the login definitely did not happen. Any other answer,
+    # or none at all, is checked against the real session before it counts as a
+    # failure: the greeter may log in and still say nothing useful.
+    LOGIN_REFUSALS = ("bad-password", "stale-password", "no-password", "no-greeter")
+
+    def _session_running(self) -> bool:
+        """True when this user has a desktop session right now."""
+        try:
+            status = self.login_helper.status()
+        except login_module.LoginError:
+            status = {}
+        greeter = status.get("greeter") if isinstance(status, dict) else None
+        if greeter is not None:
+            return not greeter
+        return self._session() not in ("none", "unknown")
+
+    def _after_a_silent_helper(self, offer: bool) -> tuple[int, dict] | None:
+        """The helper said nothing useful. Look at the session before failing."""
+        if not self._session_running():
+            return None
+        log.warning("remote login: the helper gave no clear answer, but the session is up")
+        return self._login_result({"ok": True}, offer=offer)
+
     def login(self, payload: dict) -> tuple[int, dict]:
         blocked = self._login_blocked()
         if blocked:
@@ -331,11 +354,20 @@ class HostService:
                 "error": "too many wrong passwords, wait a few minutes",
                 "code": "rate-limited",
             }
+        offer = password is not None and self.passkeys.count() == 0 and self._passkey_server() is not None
         try:
             reply = self.login_helper.login(password)
         except login_module.LoginError as exc:
+            recovered = self._after_a_silent_helper(offer)
+            if recovered is not None:
+                return recovered
             return 503, {"error": str(exc), "code": exc.code}
-        offer = password is not None and self.passkeys.count() == 0 and self._passkey_server() is not None
+        if not reply.get("ok"):
+            log.warning("remote login: the helper answered %r", reply.get("code"))
+            if reply.get("code") not in self.LOGIN_REFUSALS:
+                recovered = self._after_a_silent_helper(offer)
+                if recovered is not None:
+                    return recovered
         return self._login_result(reply, offer=offer)
 
     def passkey_options(self) -> tuple[int, dict]:
@@ -415,7 +447,15 @@ class HostService:
         try:
             reply = self.login_helper.login()
         except login_module.LoginError as exc:
+            recovered = self._after_a_silent_helper(False)
+            if recovered is not None:
+                return recovered
             return 503, {"error": str(exc), "code": exc.code}
+        if not reply.get("ok") and reply.get("code") not in self.LOGIN_REFUSALS:
+            log.warning("remote login: the helper answered %r", reply.get("code"))
+            recovered = self._after_a_silent_helper(False)
+            if recovered is not None:
+                return recovered
         return self._login_result(reply)
 
     def _user_id(self) -> bytes:

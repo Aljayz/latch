@@ -53,7 +53,9 @@ class Helper:
                         break
                     chunks.append(block)
         except OSError as exc:
-            raise LoginError("the login helper did not answer") from exc
+            raise LoginError(f"the login helper did not answer ({exc})") from exc
+        if not chunks:
+            raise LoginError("the login helper sent nothing")
 
         try:
             reply = json.loads(b"".join(chunks) or b"{}")

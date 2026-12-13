@@ -15,5 +15,10 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/latch-login
+# /var/lib/systemd holds the host key for systemd-creds. It is created on the
+# first encrypt, so this service must be able to write there.
+ReadWritePaths=/var/lib/latch-login /var/lib/systemd
+# stderr inherits the connection socket by default, and a warning glued to the
+# JSON reply would make the answer unreadable. Keep it in the journal.
+StandardError=journal
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
