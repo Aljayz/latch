@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Set the app version and channel in app/app.json, and keep versionCode in step.
+// Set the app version and channel in mobile/app.json, and keep versionCode in step.
 // Usage: node scripts/set-app-version.mjs 1.2.2 [--channel beta|stable]
 // The leading "v" is optional, so v1.2.2 also works.
 // versionCode becomes major * 10000 + minor * 100 + patch, so it always grows.
@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const file = join(root, 'app', 'app.json')
+const file = join(root, 'mobile', 'app.json')
 
 let raw = ''
 let channel = ''

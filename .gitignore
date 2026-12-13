@@ -2,8 +2,8 @@
 node_modules/
 .expo/
 dist/
-app/.expo/
-app/dist/
+mobile/.expo/
+mobile/dist/
 desktop/dist/
 desktop/node_modules/
 
@@ -16,7 +16,7 @@ desktop/vendor/
 desktop/.cache/
 
 # Generated native project (recreate with `npx expo prebuild --platform android`)
-app/android/
+mobile/android/
 
 # Build output
 *.apk
@@ -46,8 +46,8 @@ desktop/build-info
 *.tsbuildinfo
 
 # Go / gomobile output for the mobile tailnet layer
-app/modules/latch-tailnet/android/build/
-app/modules/latch-tailnet/android/.cxx/
-app/modules/latch-tailnet/android/libs/*.aar
-app/modules/latch-tailnet/android/libs/*-sources.jar
-app/modules/latch-tailnet/android/libs/latchtailnet/
+mobile/modules/latch-tailnet/android/build/
+mobile/modules/latch-tailnet/android/.cxx/
+mobile/modules/latch-tailnet/android/libs/*.aar
+mobile/modules/latch-tailnet/android/libs/*-sources.jar
+mobile/modules/latch-tailnet/android/libs/latchtailnet/

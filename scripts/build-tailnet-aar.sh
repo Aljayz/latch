@@ -9,8 +9,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-go_dir="$root/app/modules/latch-tailnet/go"
-out_dir="$root/app/modules/latch-tailnet/android/libs"
+go_dir="$root/mobile/modules/latch-tailnet/go"
+out_dir="$root/mobile/modules/latch-tailnet/android/libs"
 out="$out_dir/latchtailnet.aar"
 javapkg="com.aljayz.latch.tsnet"
 
@@ -101,4 +101,4 @@ rm -f "$out"
 
 echo
 echo "Wrote $unpacked ($(du -sh "$unpacked" | cut -f1))"
-echo "Now build the app: cd app && npx expo run:android"
+echo "Now build the app: cd mobile && npx expo run:android"

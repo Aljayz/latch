@@ -4,8 +4,8 @@
 # and a local build is easy to tell apart from a CI release.
 #
 # Usage: ./scripts/build-local-desktop.sh [-v <version>] [--stable] [-deb | --deb]
-#   -v 1.2.2   set the package version. app/app.json is not changed.
-#              With no option, the version comes from app/app.json.
+#   -v 1.2.2   set the package version. mobile/app.json is not changed.
+#              With no option, the version comes from mobile/app.json.
 #   --stable   build a stable package. It looks for official releases daily.
 #              Without it the build is beta: BETA in the file name and window.
 #   -deb       build the Debian package only. It is the only target for now.
@@ -60,7 +60,7 @@ done
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 version=${version#v}
-version=${version:-$(node -p "require('$root/app/app.json').expo.version")}
+version=${version:-$(node -p "require('$root/mobile/app.json').expo.version")}
 if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   printf 'Error: bad version "%s". Write it like 1.2.2.\n' "$version" >&2
   exit 2

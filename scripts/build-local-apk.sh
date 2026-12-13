@@ -5,8 +5,8 @@
 #
 # Usage: ./scripts/build-local-apk.sh [-v <version> | --version <version>] [--stable]
 #   Write 1.2.2 or v1.2.2, both work. The option writes the version and
-#   versionCode into app/app.json before the build, so commit app.json after.
-#   With no option, the script uses the version in app/app.json as it is.
+#   versionCode into mobile/app.json before the build, so commit app.json after.
+#   With no option, the script uses the version in mobile/app.json as it is.
 #   The build is beta unless --stable is given. A beta APK never looks for an
 #   official release. A stable APK does, so it can show the update prompt.
 set -euo pipefail
@@ -14,7 +14,7 @@ set -euo pipefail
 usage() {
   printf 'Usage: %s [-v <version> | --version <version>] [--stable]\n' "$(basename "$0")"
   printf '  Example: %s -v 1.2.2\n' "$(basename "$0")"
-  printf '  No option: use the version in app/app.json, and build beta\n'
+  printf '  No option: use the version in mobile/app.json, and build beta\n'
 }
 
 version=""
@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
 done
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-cd "$root/app"
+cd "$root/mobile"
 
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 export JAVA_HOME=${JAVA_HOME:-$HOME/.local/opt/jdk-17.0.21.1+2}
@@ -56,13 +56,13 @@ export JAVA_HOME=${JAVA_HOME:-$HOME/.local/opt/jdk-17.0.21.1+2}
 # The embedded tsnet library is a large binary and is not kept in git, so
 # build it when it is missing or older than its Go code. The Gradle build needs
 # it, and a stale copy would hide a change in the Go layer.
-aar="$root/app/modules/latch-tailnet/android/libs/latchtailnet.aar"
-if [ ! -f "$aar" ] || [ -n "$(find "$root/app/modules/latch-tailnet/go" -name '*.go' -newer "$aar" -print -quit)" ]; then
+aar="$root/mobile/modules/latch-tailnet/android/libs/latchtailnet.aar"
+if [ ! -f "$aar" ] || [ -n "$(find "$root/mobile/modules/latch-tailnet/go" -name '*.go' -newer "$aar" -print -quit)" ]; then
   printf 'The embedded tailnet library is missing or out of date. Building it now.\n'
   "$root/scripts/build-tailnet-aar.sh"
 fi
 
-# The version option also writes the version and versionCode into app/app.json,
+# The version option also writes the version and versionCode into mobile/app.json,
 # so the APK inside carries the same version as its file name. Commit app.json.
 # A beta build never listens for releases. --stable is the one way to try the
 # update prompt from a local build.
