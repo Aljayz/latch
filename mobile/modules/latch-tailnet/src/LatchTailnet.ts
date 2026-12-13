@@ -20,7 +20,7 @@ export type {
 
 /** The native surface. Strings and numbers only, like the Go boundary. */
 type NativeTailnet = {
-  start(hostname: string): Promise<void>;
+  start(hostname: string, authKey: string): Promise<void>;
   stateDir(): string;
   getAuthURL(): string;
   getStatus(): string;
@@ -88,9 +88,12 @@ const EMPTY: TailnetStatus = {
 /**
  * Start the node. The app files folder holds the node identity, so a start
  * after a stop reuses the same sign-in and asks for no new login.
+ *
+ * authKey joins the node with no sign-in page. Pass '' for the normal sign-in;
+ * the native side uses a key only while the folder holds no identity.
  */
-export async function startNode(hostname: string): Promise<void> {
-  await required().start(hostname);
+export async function startNode(hostname: string, authKey = ''): Promise<void> {
+  await required().start(hostname, authKey);
 }
 
 /** The folder that holds the node identity. */

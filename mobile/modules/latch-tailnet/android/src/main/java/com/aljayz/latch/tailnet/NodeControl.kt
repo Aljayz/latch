@@ -23,6 +23,15 @@ internal object NodeControl {
   private fun prefs(context: Context) =
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+  /**
+   * The folder that holds the node identity: `filesDir/tailnet`.
+   *
+   * It is app-private storage that an APK update keeps, which is why the node
+   * stays signed in. It must stay under `filesDir`: Android may empty
+   * `cacheDir` and `codeCacheDir` at any time. Keep the name too: a rename
+   * would leave the old identity behind, and the phone would look like a new
+   * machine.
+   */
   fun nodeDir(context: Context) = File(context.applicationContext.filesDir, "tailnet")
 
   fun wantsOn(context: Context): Boolean = prefs(context).getBoolean(KEY_ON, false)
@@ -48,9 +57,15 @@ internal object NodeControl {
   fun hostname(context: Context): String =
     prefs(context).getString(KEY_HOST, DEFAULT_HOST) ?: DEFAULT_HOST
 
-  /** Turn the node on and remember that the person wants it on. */
+  /**
+   * Turn the node on and remember that the person wants it on.
+   *
+   * authKey joins the node with no sign-in page. Pass "" for the normal
+   * sign-in. The Go side uses a key only while the folder holds no identity,
+   * so a key never replaces a sign-in that is already saved.
+   */
   @Synchronized
-  fun startNode(context: Context, hostname: String) {
+  fun startNode(context: Context, hostname: String, authKey: String = "") {
     val dir = nodeDir(context)
     dir.mkdirs()
     prefs(context)
@@ -59,7 +74,7 @@ internal object NodeControl {
       .putBoolean(KEY_ON, true)
       .apply()
     try {
-      Tailnet.start(dir.absolutePath, hostname)
+      Tailnet.start(dir.absolutePath, hostname, authKey)
     } catch (problem: Exception) {
       // A second start is not a fault: the node is already up.
       if (!problem.message.orEmpty().contains("already running")) {
@@ -82,7 +97,14 @@ internal object NodeControl {
     }
   }
 
-  /** Turn the node off and keep the sign-in, so the next start needs no login. */
+  /**
+   * Turn the node off and keep the sign-in, so the next start needs no login.
+   *
+   * This never clears the sign-in flag: a stop is not a sign-out. The next
+   * start then behaves like the first one after a cold launch: a new node, the
+   * same folder, no login page. The module also stops its sign-in watchdog
+   * before it calls this.
+   */
   @Synchronized
   fun stopNode(context: Context) {
     setWantsOn(context, false)
@@ -90,7 +112,12 @@ internal object NodeControl {
     TailnetService.stop(context)
   }
 
-  /** Turn the node off and erase its identity. The next use needs a sign-in. */
+  /**
+   * Turn the node off and erase its identity. The next use needs a sign-in.
+   *
+   * The node stops before the folder goes: a folder that disappears under a
+   * running node would leave the next start with a lock file it cannot use.
+   */
   @Synchronized
   fun signOut(context: Context) {
     setWantsOn(context, false)

@@ -10,7 +10,7 @@ These calls, and nothing else:
 
 | Call | Meaning |
 | --- | --- |
-| `startNode(hostname)` | Start the node in the app files folder, which keeps the same node. Also starts the foreground service. |
+| `startNode(hostname, authKey?)` | Start the node in the app files folder, which keeps the same node. The optional auth key joins a new node with no sign-in page. Also starts the foreground service. |
 | `readAuthURL()` | The Tailscale sign-in link for the first run. |
 | `readStatus()` | `disconnected`, `needs-auth` or `connected`, plus the node address, the saved sign-in and the on/off choice. |
 | `listPeers()` | The other machines in the tailnet: name, MagicDNS name, address, online. |
