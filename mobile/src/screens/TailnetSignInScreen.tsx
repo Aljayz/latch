@@ -1,6 +1,6 @@
 import { ArrowRight, Link2, ShieldCheck } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { describeError } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
@@ -10,6 +10,7 @@ import {
   startNode,
   useNodeStatus,
 } from '../network/tailnetNode';
+import { closeTailnetLogin, openTailnetLogin } from '../network/tailnetLogin';
 import { nodeView } from '../network/tailnetView';
 
 const DOT: Record<string, string> = {
@@ -24,8 +25,8 @@ const DOT: Record<string, string> = {
  * embedded tailnet is not connected. One job: get the node signed in and on.
  *
  * The node keeps its identity in the app files folder, so an app update does
- * not need a new sign-in. The screen turns the node on again by itself when
- * the identity is already on this phone.
+ * not need a new sign-in. The screen only shows the sign-in button, and turns
+ * the node on when the person asks for it.
  */
 export function TailnetSignInScreen() {
   const supported = isTailnetAvailable();
@@ -33,24 +34,20 @@ export function TailnetSignInScreen() {
   const view = nodeView(status);
   const [busy, setBusy] = useState<'on' | 'signin' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const tried = useRef(false);
   const connected = status.state === 'connected';
 
-  // After an update or a phone restart the node is off, but the sign-in is
-  // still on disk. Turn it on: no new login is needed.
+  // The sign-in page runs in a browser sheet over Latch. Tailscale sends no
+  // redirect back, so close the sheet when the node reports the sign-in.
   useEffect(() => {
-    if (!supported || tried.current || connected) {
-      return;
+    if (connected) {
+      closeTailnetLogin();
     }
-    if (status.on || !status.signedIn) {
-      return;
-    }
-    tried.current = true;
-    setBusy('on');
-    startNode()
-      .catch(() => undefined)
-      .finally(() => setBusy(null));
-  }, [connected, status.on, status.signedIn, supported]);
+  }, [connected]);
+
+  // This screen turns nothing on by itself. A node that the person stopped
+  // stays stopped, and a sign-in that is already saved is reused on the next
+  // start, so no new login is asked for.
+
 
   const turnOn = useCallback(async () => {
     setBusy('on');
@@ -70,9 +67,9 @@ export function TailnetSignInScreen() {
       return;
     }
     try {
-      await Linking.openURL(url);
+      await openTailnetLogin(url);
     } catch {
-      setError('No browser on this phone could open the link.');
+      setError('This phone could not open the sign-in page.');
     }
   }, []);
 

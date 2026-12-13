@@ -50,6 +50,17 @@ A full uninstall erases the folder, and Android asks for that when the new APK
 has a different signing key. Sign the updates with the same key to keep the
 node.
 
+## Keep one node
+
+The file `filesDir/tailnet/tailscaled.state` is the sign-in. It holds the node
+key that Tailscale enrolled for this phone. The browser page only approved that
+key, so the browser session is not the sign-in and Latch does not need it.
+
+Start the node with the same folder every time. A start with an empty folder
+makes Tailscale enroll a new machine, and the tailnet then shows a second node.
+Only `signOut()` erases the folder, so a stop, a restart and an update all keep
+one node.
+
 The actions are `lock`, `sleep`, `reboot` and `shutdown`. A shell command can
 never pass through, because the Go layer builds the URL path from a fixed list.
 
@@ -137,9 +148,8 @@ your laptop name in the tailnet.
 
 Notes:
 
-- An interactive sign-in cannot add a tag. To use `tag:latch-phone`, add the
-  node with an auth key instead (`tsnet.Server.AuthKey`), or change `src` to
-  `autogroup:member` and keep the `dst` and `ip` limits.
+- An interactive sign-in cannot add a tag. To use `tag:latch-phone`, change
+  `src` to `autogroup:member` and keep the `dst` and `ip` limits.
 - Nothing else is reachable from the phone node, and the phone node exposes no
   listener at all: it only dials out.
 - The laptop needs `tailscale serve --bg --https=443 http://127.0.0.1:8765`

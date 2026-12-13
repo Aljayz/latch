@@ -201,7 +201,17 @@ No other app can reach the daemon: the phone sends its requests through the
 tailnet address, and the daemon stays on loopback.
 
 In the Tailscale admin console, find the phone under **Machines** and choose
-**Disable key expiry**. Otherwise the node stops after 180 days.
+**Disable key expiry**. Otherwise the node signs itself out after its expiry
+period, and Latch asks for a new sign-in.
+
+The sign-in page opens inside Latch, in the phone's in-app browser sheet. The
+page only approves the node key that Latch made. That key is the session, and
+it stays in the app files folder, so Latch never needs the browser again.
+
+Whole-app updates keep the node. A full uninstall, or an update signed with a
+different key, erases the app data and the node identity with it. Tailscale
+then sees the phone as a new machine, with a new name. Sign every Latch update
+with the same key, and choose Update, never uninstall.
 
 ## API
 

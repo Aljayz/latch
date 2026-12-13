@@ -17,7 +17,6 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Linking,
   Pressable,
   ScrollView,
   Text,
@@ -40,6 +39,7 @@ import {
   stopNode,
   useNodeStatus,
 } from '../network/tailnetNode';
+import { openTailnetLogin } from '../network/tailnetLogin';
 import { nodeView } from '../network/tailnetView';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
 import { clearPhoneKey, loadPhoneKey } from '../storage/phoneKey';
@@ -209,7 +209,7 @@ export function SettingsScreen({
       if (!url) {
         throw new Error('Tailscale did not send a sign-in link. Try Sign in again.');
       }
-      await Linking.openURL(url);
+      await openTailnetLogin(url);
     } catch (err) {
       setError(describeError(err));
     } finally {
