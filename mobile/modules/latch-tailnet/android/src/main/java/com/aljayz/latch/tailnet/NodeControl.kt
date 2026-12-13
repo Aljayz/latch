@@ -32,25 +32,14 @@ internal object NodeControl {
   }
 
   /**
-   * The file that holds the node identity: the node key and the Control
-   * profile. tsnet writes it on the first start and reads it again on every
-   * later start.
+   * True when this phone holds a sign-in that a start can reuse.
+   *
+   * Only a node that reached "connected" sets the flag, so the app never treats
+   * a state file that a first start just made as a finished sign-in. Tailscale
+   * writes `tailscaled.state` before it enrolls the node, so the file alone
+   * proves nothing.
    */
-  private fun stateFile(context: Context) = File(nodeDir(context), "tailscaled.state")
-
-  /**
-   * True when this phone can start the node with no new sign-in. The identity
-   * on disk is the proof: after an app update the app files stay, so a node
-   * that was signed in once comes back without a new login. The saved flag is
-   * only a fallback for a phone whose state file is empty.
-   */
-  fun signedIn(context: Context): Boolean {
-    if (prefs(context).getBoolean(KEY_SIGNED_IN, false)) {
-      return true
-    }
-    val state = stateFile(context)
-    return state.isFile && state.length() > 0L
-  }
+  fun signedIn(context: Context): Boolean = prefs(context).getBoolean(KEY_SIGNED_IN, false)
 
   fun setSignedIn(context: Context, value: Boolean) {
     prefs(context).edit().putBoolean(KEY_SIGNED_IN, value).apply()

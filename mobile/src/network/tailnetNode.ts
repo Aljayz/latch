@@ -25,6 +25,8 @@ export const readStatus = Tailnet.readStatus;
 
 export const readAuthURL = Tailnet.readAuthURL;
 
+export const dismissLoginSheet = Tailnet.dismissLoginSheet;
+
 /**
  * Start the node. The node stays on after the app closes, and it keeps the
  * same identity, so a stop and a start need no new sign-in.
@@ -46,12 +48,43 @@ export async function waitForAuthURL(): Promise<string> {
 }
 
 /**
- * Turn the node on and return the Tailscale sign-in link. A node that is
- * already signed in needs no link, so the caller gets ''.
+ * Turn the node on and return the fresh Tailscale sign-in link. A node that is
+ * already connected needs no link, so the caller gets ''.
+ *
+ * Tailscale keeps the link of a login that is already open, and makes a new
+ * one when there is none. Asking first means an old link is never opened.
  */
 export async function signInToTailnet(): Promise<string> {
   await startNode();
+  if (readStatus().state === 'connected') {
+    return '';
+  }
+  await Tailnet.startLogin().catch(() => undefined);
   return readAuthURL() || (await waitForAuthURL());
+}
+
+/**
+ * True when the node needs a fresh sign-in: Tailscale made a link that is still
+ * waiting for a person. "needs-auth" alone is not enough, because a node that
+ * is only starting reports it too.
+ */
+export function needsSignIn(status: TailnetStatus): boolean {
+  return status.state === 'needs-auth' && Boolean(status.authURL);
+}
+
+/**
+ * Wait until the node is connected, or the time runs out. Tailscale approves
+ * the node on its own connection, so this is the only proof of a sign-in.
+ */
+export async function waitForConnection(ms: number): Promise<boolean> {
+  const limit = Date.now() + ms;
+  while (Date.now() < limit) {
+    if (readStatus().state === 'connected') {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return false;
 }
 
 /** Stop the node and keep the sign-in for the next start. */

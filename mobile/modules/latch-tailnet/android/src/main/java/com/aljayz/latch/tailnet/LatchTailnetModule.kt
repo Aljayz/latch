@@ -1,9 +1,12 @@
 package com.aljayz.latch.tailnet
 
 import android.content.Context
+import android.content.Intent
 import com.aljayz.latch.tsnet.tailnet.Tailnet
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The thin bridge between JavaScript and the Go tsnet layer.
@@ -14,6 +17,9 @@ import expo.modules.kotlin.modules.ModuleDefinition
  * across, and keeps the node alive after the app closes.
  */
 class LatchTailnetModule : Module() {
+  /** True while a sign-in sheet is over the app. */
+  private val loginWatch = AtomicBoolean(false)
+
   /**
    * The Android context, or a clear error. The node folder needs it, and so
    * does the foreground service.
@@ -21,6 +27,49 @@ class LatchTailnetModule : Module() {
   private fun context(): Context =
     appContext.reactContext
       ?: throw IllegalStateException("The Android context is not ready.")
+
+  /**
+   * Put Latch back on the screen.
+   *
+   * The sign-in page is a Chrome Custom Tab: it sits over the app in the same
+   * task. The browser module cannot close it from JavaScript. Starting
+   * MainActivity again with CLEAR_TOP and SINGLE_TOP brings Latch to the front,
+   * and the page then leaves the screen.
+   */
+  private fun bringToFront() {
+    val activity = appContext.currentActivity ?: return
+    val intent = Intent(appContext.reactContext, activity.javaClass).apply {
+      addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
+    runCatching { activity.startActivity(intent) }
+  }
+
+  /**
+   * Watch the node while a sign-in is open, and bring Latch back the moment it
+   * connects. The JavaScript side cannot close the sheet on Android, so this
+   * must not wait for a screen to read the status.
+   */
+  private fun watchLogin() {
+    if (!loginWatch.compareAndSet(false, true)) {
+      return
+    }
+    Thread {
+      val limit = System.currentTimeMillis() + 10 * 60 * 1000L
+      while (loginWatch.get() && System.currentTimeMillis() < limit) {
+        val connected = runCatching {
+          JSONObject(Tailnet.getStatus()).optString("state") == "connected"
+        }.getOrDefault(false)
+        if (connected) {
+          if (loginWatch.compareAndSet(true, false)) {
+            bringToFront()
+          }
+          return@Thread
+        }
+        Thread.sleep(1000)
+      }
+      loginWatch.set(false)
+    }.start()
+  }
 
   override fun definition() = ModuleDefinition {
     Name("LatchTailnet")
@@ -45,12 +94,35 @@ class LatchTailnetModule : Module() {
 
     Function("getAuthURL") { Tailnet.getAuthURL() }
 
+    /** Ask Tailscale for the sign-in link again, before the page is opened. */
+    AsyncFunction("startLogin") {
+      Tailnet.startLogin()
+      watchLogin()
+    }
+
+    /**
+     * Close the sign-in sheet, after the node reports the sign-in. True when a
+     * sheet was open in this session.
+     */
+    Function("dismissLoginSheet") {
+      val open = loginWatch.getAndSet(false)
+      if (open) {
+        bringToFront()
+      }
+      open
+    }
+
     Function("getStatus") {
       val raw = Tailnet.getStatus()
-      // A connected node means the sign-in is done. Remember it, so the card
-      // can offer Sign out after the app was closed.
-      if (raw.contains("\"state\":\"connected\"")) {
+      // A connected node means the sign-in is done, so the card can offer Sign
+      // out after the app was closed. A node that needs a fresh sign-in means
+      // the saved one no longer works, so the card offers Sign in instead.
+      val status = runCatching { JSONObject(raw) }.getOrNull()
+      val state = status?.optString("state").orEmpty()
+      if (state == "connected") {
         NodeControl.setSignedIn(context(), true)
+      } else if (state == "needs-auth" && status?.optString("authURL").orEmpty().isNotEmpty()) {
+        NodeControl.setSignedIn(context(), false)
       }
       raw
     }

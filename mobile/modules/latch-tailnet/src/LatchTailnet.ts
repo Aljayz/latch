@@ -24,6 +24,8 @@ type NativeTailnet = {
   stateDir(): string;
   getAuthURL(): string;
   getStatus(): string;
+  startLogin(): Promise<void>;
+  dismissLoginSheet(): boolean;
   listPeers(): string;
   isSignedIn(): boolean;
   isNodeOn(): boolean;
@@ -178,6 +180,27 @@ export function listPeers(): TailnetPeer[] {
 /** The sign-in link, or '' before Tailscale makes one. */
 export function readAuthURL(): string {
   return native()?.getAuthURL() ?? '';
+}
+
+/**
+ * Bring Latch back to the front, so the sign-in sheet closes. True when a
+ * sheet was open. Android needs this: the sheet runs over the app and the
+ * browser module cannot close it from JavaScript.
+ */
+export function dismissLoginSheet(): boolean {
+  return native()?.dismissLoginSheet() ?? false;
+}
+
+/**
+ * Ask Tailscale for the sign-in link again. A login that is already open keeps
+ * its link, and Tailscale sends the same one back.
+ */
+export async function startLogin(): Promise<void> {
+  const module = native();
+  if (!module) {
+    return;
+  }
+  await module.startLogin();
 }
 
 /**

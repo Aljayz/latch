@@ -33,13 +33,12 @@ import { SettingSheet } from '../components/settings/SettingSheet';
 import { SettingToggleRow } from '../components/settings/SettingToggleRow';
 import {
   isTailnetAvailable,
-  signInToTailnet,
   signOutNode,
   startNode,
   stopNode,
   useNodeStatus,
 } from '../network/tailnetNode';
-import { openTailnetLogin } from '../network/tailnetLogin';
+import { signInWithSheet, useCloseLoginSheetOnConnect } from '../network/tailnetLogin';
 import { nodeView } from '../network/tailnetView';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
 import { clearPhoneKey, loadPhoneKey } from '../storage/phoneKey';
@@ -107,6 +106,8 @@ export function SettingsScreen({
   const [removingLogin, setRemovingLogin] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [nodeBusy, setNodeBusy] = useState(false);
+  /** A link that Tailscale made after the sheet closed, shown, not reopened. */
+  const [freshLink, setFreshLink] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -126,6 +127,7 @@ export function SettingsScreen({
   const [status, refreshNode] = useNodeStatus();
   const view = nodeView(status);
   const nodeConnected = supported && status.state === 'connected';
+  useCloseLoginSheetOnConnect(nodeConnected);
 
   const hostName = initial?.label?.trim() || stripScheme(initial?.baseUrl ?? '') || 'No host yet';
 
@@ -209,18 +211,23 @@ export function SettingsScreen({
     setNodeBusy(true);
     setError(null);
     setNotice(null);
+    setFreshLink('');
     try {
-      const url = await signInToTailnet();
-      if (!url) {
-        throw new Error('Tailscale did not send a sign-in link. Try Sign in again.');
+      const outcome = await signInWithSheet();
+      refreshNode();
+      if (!outcome.connected) {
+        // The sheet opened once. A newer link is shown here, not opened again.
+        setFreshLink(outcome.freshURL);
+        setError('Tailscale did not confirm the sign-in. Try Sign in again.');
+        return;
       }
-      await openTailnetLogin(url);
+      setNotice('Signed in to Tailscale.');
     } catch (err) {
       setError(describeError(err));
     } finally {
       setNodeBusy(false);
     }
-  }, []);
+  }, [refreshNode]);
 
   const runNode = useCallback(
     async (on: boolean) => {
@@ -365,6 +372,11 @@ export function SettingsScreen({
         {notice ? (
           <Text accessibilityLiveRegion="polite" className="mt-3 px-1 text-[13px] text-mint-300">
             {notice}
+          </Text>
+        ) : null}
+        {freshLink ? (
+          <Text selectable className="mt-3 px-1 font-mono text-[11px] text-fog-300">
+            {`New Tailscale link: ${freshLink}`}
           </Text>
         ) : null}
 

@@ -1,16 +1,15 @@
 import { ArrowRight, Link2, ShieldCheck } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { describeError } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import {
   isTailnetAvailable,
-  signInToTailnet,
   startNode,
   useNodeStatus,
 } from '../network/tailnetNode';
-import { closeTailnetLogin, openTailnetLogin } from '../network/tailnetLogin';
+import { signInWithSheet, useCloseLoginSheetOnConnect } from '../network/tailnetLogin';
 import { nodeView } from '../network/tailnetView';
 
 const DOT: Record<string, string> = {
@@ -34,15 +33,13 @@ export function TailnetSignInScreen() {
   const view = nodeView(status);
   const [busy, setBusy] = useState<'on' | 'signin' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A link that Tailscale made after the sheet closed, shown, not reopened. */
+  const [freshLink, setFreshLink] = useState('');
   const connected = status.state === 'connected';
 
   // The sign-in page runs in a browser sheet over Latch. Tailscale sends no
   // redirect back, so close the sheet when the node reports the sign-in.
-  useEffect(() => {
-    if (connected) {
-      closeTailnetLogin();
-    }
-  }, [connected]);
+  useCloseLoginSheetOnConnect(connected);
 
   // This screen turns nothing on by itself. A node that the person stopped
   // stays stopped, and a sign-in that is already saved is reused on the next
@@ -61,33 +58,24 @@ export function TailnetSignInScreen() {
     }
   }, []);
 
-  const openLink = useCallback(async (url: string) => {
-    if (!url) {
-      setError('The sign-in link is not ready yet. Wait a moment.');
-      return;
-    }
-    try {
-      await openTailnetLogin(url);
-    } catch {
-      setError('This phone could not open the sign-in page.');
-    }
-  }, []);
-
+  // Sign in, then wait for the node itself to report the finished sign-in. The
+  // browser sheet never sends anything back, so only the node can confirm it.
   const signIn = useCallback(async () => {
     setBusy('signin');
     setError(null);
+    setFreshLink('');
     try {
-      const url = await signInToTailnet();
-      if (!url) {
-        throw new Error('Tailscale did not send a sign-in link. Try Sign in again.');
+      const outcome = await signInWithSheet();
+      if (!outcome.connected) {
+        setFreshLink(outcome.freshURL);
+        setError('Tailscale did not confirm the sign-in. Tap Sign in to Tailscale again.');
       }
-      await openLink(url);
     } catch (err) {
       setError(describeError(err));
     } finally {
       setBusy(null);
     }
-  }, [openLink]);
+  }, []);
 
   return (
     <ScrollView
@@ -139,7 +127,8 @@ export function TailnetSignInScreen() {
         ) : view.showAuthLink ? (
           <ActionButton
             label="Open the sign-in page"
-            onPress={() => void openLink(status.authURL)}
+            onPress={() => void signIn()}
+            loading={busy === 'signin'}
             icon={<Link2 size={18} color="#0A0C10" />}
           />
         ) : status.signedIn ? (
@@ -157,19 +146,32 @@ export function TailnetSignInScreen() {
         )}
       </View>
 
-      {busy === 'on' && !connected ? (
+      {busy && !connected ? (
         <View className="mt-6 flex-row items-center">
           <ActivityIndicator color="#59E0B0" size="small" />
-          <Text className="ml-3 text-sm text-fog-300">Starting the node…</Text>
+          <Text className="ml-3 text-sm text-fog-300">
+            {busy === 'signin' ? 'Waiting for Tailscale…' : 'Starting the node…'}
+          </Text>
         </View>
       ) : null}
 
       {error ? <Text className="mt-4 text-sm leading-5 text-rose-400">{error}</Text> : null}
 
+      {freshLink ? (
+        <View className="mt-3 rounded-2xl border border-ink-700 bg-ink-900 p-4">
+          <Text className="text-xs leading-5 text-fog-400">
+            Tailscale made a new sign-in link. It is shown here so no second page opens.
+          </Text>
+          <Text selectable className="mt-2 font-mono text-[11px] text-fog-200">
+            {freshLink}
+          </Text>
+        </View>
+      ) : null}
+
       {supported && !connected ? (
         <Pressable
           accessibilityRole="button"
-          onPress={() => void (status.signedIn && !view.showAuthLink ? turnOn() : signIn())}
+          onPress={() => void (view.signedIn && view.action === 'start' ? turnOn() : signIn())}
           className="mt-6 self-start py-2"
         >
           <Text className="text-sm text-fog-300">Something not right? Try again</Text>

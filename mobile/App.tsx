@@ -12,7 +12,8 @@ import { BottomNav } from './src/components/BottomNav';
 import type { NavTarget } from './src/components/BottomNav';
 import { LockGate } from './src/components/LockGate';
 import { UpdatePrompt } from './src/components/UpdatePrompt';
-import { isTailnetAvailable, useNodeStatus } from './src/network/tailnetNode';
+import { useCloseLoginSheetOnConnect } from './src/network/tailnetLogin';
+import { isTailnetAvailable, needsSignIn, useNodeStatus } from './src/network/tailnetNode';
 import type { TailnetPeer } from './src/network/tailnetNode';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { HostPickerScreen } from './src/screens/HostPickerScreen';
@@ -70,9 +71,17 @@ export default function App() {
   const tailnetSupported = isTailnetAvailable();
   // A saved Tailscale sign-in is enough to use the app. A node that the person
   // turned off stays off: only a sign-out returns to the sign-in screen, and
-  // nothing turns the node back on by itself.
+  // nothing turns the node back on by itself. A node that still waits for a
+  // sign-in link is not signed in, so the app stays on the sign-in screen until
+  // Tailscale confirms the node.
   const tailnetReady =
-    !tailnetSupported || node.signedIn || node.state === 'connected';
+    !tailnetSupported ||
+    (!needsSignIn(node) && (node.signedIn || node.state === 'connected'));
+
+  // Close the sign-in sheet from here, not from a screen: this gate can swap
+  // the sign-in screen for the host list the moment the node connects, and a
+  // screen that just left cannot close the sheet.
+  useCloseLoginSheetOnConnect(node.state === 'connected');
 
   const appState = useRef<AppStateStatus>(AppState.currentState);
   const backgroundAt = useRef<number | null>(null);
@@ -150,6 +159,7 @@ export default function App() {
       if (!gateRef.current) {
         return false;
       }
+
       const stack = routesRef.current;
       // An empty stack is a root screen, so Back leaves the app as usual.
       if (stack.length > 0) {

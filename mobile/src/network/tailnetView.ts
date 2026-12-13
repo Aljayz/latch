@@ -18,20 +18,33 @@ export type NodeView = {
 };
 
 /**
+ * True when the person turned the node off and kept the sign-in.
+ *
+ * A saved sign-in plus a disconnected node means "off on purpose", so the app
+ * shows the turn-on card and makes no host call. A node that is starting also
+ * reports `disconnected`, so `on` must be false as well.
+ */
+export function isNodeOff(status: TailnetStatus): boolean {
+  return status.signedIn && !status.on && status.state === 'disconnected';
+}
+
+/**
  * What the tailnet card shows, from the node state alone. It is a pure
  * function, so the tests cover every case without a phone.
  *
  * The node says "needs-auth" for a moment at every start, so the card tells
- * "Starting" from "Needs sign-in" with the saved sign-in flag. That stops the
- * wrong message: a node that only needs a second is not a node that needs a
- * second login.
+ * "Starting" from "Needs sign-in" with the saved sign-in flag and the sign-in
+ * link. That stops the wrong message: a node that only needs a second is not a
+ * node that needs a second login.
  */
 export function nodeView(status: TailnetStatus): NodeView {
   const connected = status.state === 'connected';
-  // A connected node is signed in, even before the flag was written.
-  const signedIn = status.signedIn || connected;
-  const on = status.on;
   const showAuthLink = status.state === 'needs-auth' && Boolean(status.authURL);
+  // A node with a sign-in link waits for a person, so the saved sign-in no
+  // longer counts. A connected node is signed in, even before the flag is
+  // written.
+  const signedIn = connected || (status.signedIn && !showAuthLink);
+  const on = status.on;
 
   let label: string;
   if (!on) {
