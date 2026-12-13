@@ -36,7 +36,11 @@ const (
 )
 
 var (
-	mu      sync.Mutex
+	mu sync.Mutex
+	// opMu runs Start and Stop one at a time, so a start never overlaps the
+	// close of the node before it. tsnet holds a lock file in Dir, so an
+	// overlap would fail the start.
+	opMu    sync.Mutex
 	server  *tsnet.Server
 	logs    *logBuffer
 	last    nodeStatus
@@ -53,6 +57,9 @@ var (
 // The first start needs a person to sign in. GetAuthURL returns the sign-in
 // link to open in a browser. After the sign-in, the node stays signed in.
 func Start(stateDir, hostname string) error {
+	opMu.Lock()
+	defer opMu.Unlock()
+
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -102,6 +109,28 @@ func GetAuthURL() string {
 		return ""
 	}
 	return buf.authURL()
+}
+
+// StartLogin asks Tailscale for a sign-in link again.
+//
+// A login that is already in progress keeps its link, and Tailscale sends the
+// same one back. When there is no login in progress, Tailscale makes a new
+// link. The phone calls this before it opens the sign-in page, so a link that
+// an earlier attempt got is not opened a second time.
+func StartLogin() error {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv == nil {
+		return errors.New("start the tailnet node first")
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return lc.StartLoginInteractive(ctx)
 }
 
 // GetStatus returns the node state as a JSON object:
@@ -154,6 +183,9 @@ func SendCommand(targetHost string, port int, action, token string, timestamp in
 
 // Stop turns the node off and keeps its identity on disk for the next start.
 func Stop() error {
+	opMu.Lock()
+	defer opMu.Unlock()
+
 	mu.Lock()
 	srv, done := server, stopCh
 	server, stopCh, logs, started = nil, nil, nil, false
@@ -164,6 +196,8 @@ func Stop() error {
 		close(done)
 	}
 	if srv != nil {
+		// Close waits for the listeners and the state lock, so the next Start
+		// finds the same Dir free and reuses the saved tailscaled.state.
 		return srv.Close()
 	}
 	return nil
@@ -185,7 +219,7 @@ func beginLogin(srv *tsnet.Server) {
 func watch(srv *tsnet.Server, buf *logBuffer, done chan struct{}) {
 	lc, err := srv.LocalClient()
 	if err != nil {
-		setStatus(nodeStatus{State: stateDisconnected, Detail: err.Error()})
+		setStatus(srv, nodeStatus{State: stateDisconnected, Detail: err.Error()})
 		return
 	}
 	ticker := time.NewTicker(statusPollDelay)
@@ -201,15 +235,17 @@ func watch(srv *tsnet.Server, buf *logBuffer, done chan struct{}) {
 			if err != nil || status == nil {
 				continue
 			}
-			setStatus(statusFromBackend(string(status.BackendState), status.Self, buf.authURL(), ""))
+			setStatus(srv, statusFromBackend(string(status.BackendState), status.Self, buf.authURL(), ""))
 		}
 	}
 }
 
-func setStatus(next nodeStatus) {
+// setStatus stores a state that one server reported. A watcher that a Stop has
+// already replaced must not write: its state belongs to the node before it.
+func setStatus(srv *tsnet.Server, next nodeStatus) {
 	mu.Lock()
 	defer mu.Unlock()
-	if !started {
+	if !started || server != srv {
 		return
 	}
 	if next.AuthURL == "" && last.AuthURL != "" && next.State == last.State {
