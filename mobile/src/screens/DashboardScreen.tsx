@@ -379,36 +379,31 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         ) : null}
       </Card>
 
-      <View className="mt-6 flex-row">
-        <View className="flex-1">
-          {locked ? (
-            <ActionButton
-              label="Unlock screen"
-              onPress={askUnlock}
-              loading={unlocking}
-              disabled={lockUnavailable}
-              variant="ghost"
-              icon={<LockOpen size={18} color="#F2F5F9" />}
-            />
-          ) : (
-            <ActionButton
-              label="Lock screen"
-              onPress={askLock}
-              loading={locking}
-              disabled={lockUnavailable}
-              icon={<Lock size={18} color="#0A0C10" />}
-            />
-          )}
-        </View>
+      <View className="mt-6">
         {canLogin ? (
-          <View className="ml-3 flex-1">
-            <ActionButton
-              label="Log in"
-              onPress={() => setLoginOpen(true)}
-              icon={<LogIn size={18} color="#0A0C10" />}
-            />
-          </View>
-        ) : null}
+          <ActionButton
+            label="Log in"
+            onPress={() => setLoginOpen(true)}
+            icon={<LogIn size={18} color="#0A0C10" />}
+          />
+        ) : locked ? (
+          <ActionButton
+            label="Unlock screen"
+            onPress={askUnlock}
+            loading={unlocking}
+            disabled={lockUnavailable}
+            variant="ghost"
+            icon={<LockOpen size={18} color="#F2F5F9" />}
+          />
+        ) : (
+          <ActionButton
+            label="Lock screen"
+            onPress={askLock}
+            loading={locking}
+            disabled={lockUnavailable}
+            icon={<Lock size={18} color="#0A0C10" />}
+          />
+        )}
       </View>
 
       <MediaCard config={config} />
