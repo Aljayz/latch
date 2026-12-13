@@ -65,10 +65,10 @@ type httpReply struct {
 // are sent. timeoutMs is the limit for one request, capped at 60 seconds.
 func Request(method, target, headersJSON, bodyText string, timeoutMs int) (string, error) {
 	mu.Lock()
-	srv, status := server, last
+	inst, status := current, last
 	mu.Unlock()
 
-	if srv == nil {
+	if inst == nil {
 		return "", errors.New("start the tailnet node first")
 	}
 	if status.State != stateConnected {
@@ -93,7 +93,7 @@ func Request(method, target, headersJSON, bodyText string, timeoutMs int) (strin
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	resp, err := srv.HTTPClient().Do(req.WithContext(ctx))
+	resp, err := inst.srv.HTTPClient().Do(req.WithContext(ctx))
 	if err != nil {
 		return "", fmt.Errorf("the laptop did not answer: %w", err)
 	}

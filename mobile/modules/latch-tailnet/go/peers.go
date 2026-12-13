@@ -26,13 +26,13 @@ type peer struct {
 // yet. It never returns an error, so the picker only needs to check the list.
 func ListPeers() string {
 	mu.Lock()
-	srv := server
+	inst := current
 	mu.Unlock()
 
-	if srv == nil {
+	if inst == nil {
 		return "[]"
 	}
-	lc, err := srv.LocalClient()
+	lc, err := inst.srv.LocalClient()
 	if err != nil {
 		return "[]"
 	}

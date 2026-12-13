@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
@@ -31,39 +33,112 @@ const (
 
 const (
 	defaultHostname = "latch-phone"
-	statusPollDelay = 2 * time.Second
 	statusPollLimit = 5 * time.Second
+	// loginTimeout is the longest a sign-in request may take before the phone
+	// shows the link again.
+	loginTimeout = 20 * time.Second
+	// nodeStopWait is how long Stop waits for a watcher to leave. A status
+	// call has its own limit, so this only guards a stuck call.
+	nodeStopWait = 3 * time.Second
 )
+
+// pollEvery is how often the watcher reads the node state. It is a variable
+// only so a test can read it fast.
+var pollEvery = 2 * time.Second
+
+// nodeClient is the part of a tsnet local client this package uses.
+type nodeClient interface {
+	Status(ctx context.Context) (*ipnstate.Status, error)
+	StartLoginInteractive(ctx context.Context) error
+}
+
+// nodeServer is the part of a tsnet server this package uses. A test replaces
+// it, so the start and stop paths run without a tailnet.
+type nodeServer interface {
+	Close() error
+	HTTPClient() *http.Client
+	LocalClient() (nodeClient, error)
+}
+
+// tsnetServer gives a real tsnet server the shape of nodeServer.
+type tsnetServer struct{ *tsnet.Server }
+
+func (s tsnetServer) LocalClient() (nodeClient, error) {
+	lc, err := s.Server.LocalClient()
+	if err != nil {
+		return nil, err
+	}
+	return lc, nil
+}
+
+// nodeInstance is one running node, with everything that belongs to it.
+//
+// Nothing here survives a Stop: the next Start makes a new instance and a new
+// server, so no watcher, sign-in link or address of the node before it can
+// reach the node after it.
+type nodeInstance struct {
+	srv    nodeServer
+	buf    *logBuffer
+	ctx    context.Context
+	cancel context.CancelFunc
+	// done is closed when the watcher has left.
+	done chan struct{}
+}
+
+// openNode starts one real node. A test swaps it for a fake.
+var openNode = func(dir, hostname, authKey string, buf *logBuffer) (nodeServer, error) {
+	srv := &tsnet.Server{
+		Dir:      dir,
+		Hostname: hostname,
+		// Keep the node registered: an ephemeral node is removed by Tailscale
+		// when it goes offline, and the phone would need a new sign-in.
+		Ephemeral: false,
+		Logf:      buf.logf,
+		UserLogf:  buf.logf,
+	}
+	if authKey != "" {
+		srv.AuthKey = authKey
+	}
+	if err := srv.Start(); err != nil {
+		_ = srv.Close()
+		return nil, fmt.Errorf("tailscale did not start: %w", err)
+	}
+	return tsnetServer{srv}, nil
+}
 
 var (
 	mu sync.Mutex
 	// opMu runs Start and Stop one at a time, so a start never overlaps the
 	// close of the node before it. tsnet holds a lock file in Dir, so an
 	// overlap would fail the start.
-	opMu    sync.Mutex
-	server  *tsnet.Server
-	logs    *logBuffer
+	opMu sync.Mutex
+	// current is the node that runs now, or nil.
+	current *nodeInstance
 	last    nodeStatus
-	stopCh  chan struct{}
-	started bool
 )
 
 // Start turns on the embedded Tailscale node.
 //
 // stateDir is app-private storage for the node identity. Keep the same value
 // on every start, so the phone reuses one node instead of making a new one.
-// hostname is the name the node shows in the tailnet.
+// hostname is the name the node shows in the tailnet; keep it the same too, or
+// Tailscale adds the node again under the new name.
 //
-// The first start needs a person to sign in. GetAuthURL returns the sign-in
-// link to open in a browser. After the sign-in, the node stays signed in.
-func Start(stateDir, hostname string) error {
+// Start opens no sign-in page. tsnet reads tailscaled.state from stateDir by
+// itself, so a node that is already signed in reconnects without a login. Call
+// StartLogin only when a person asks for a link.
+//
+// authKey joins the node without a page. Pass "" for the normal sign-in. A key
+// counts only while the folder holds no identity, so a node that is already
+// signed in keeps its own sign-in.
+func Start(stateDir, hostname, authKey string) error {
 	opMu.Lock()
 	defer opMu.Unlock()
 
 	mu.Lock()
-	defer mu.Unlock()
-
-	if started {
+	running := current != nil
+	mu.Unlock()
+	if running {
 		return errors.New("the tailnet node is already running")
 	}
 
@@ -73,29 +148,29 @@ func Start(stateDir, hostname string) error {
 	}
 	name := cleanHostname(hostname)
 
+	// An auth key joins the node in silence, but only when the folder holds no
+	// identity yet. A node that is already enrolled keeps its own sign-in, so
+	// an old key can never replace it or make a second machine entry.
+	key := strings.TrimSpace(authKey)
+	if key != "" && hasSavedIdentity(dir) {
+		key = ""
+	}
+
 	buf := newLogBuffer()
-	srv := &tsnet.Server{
-		Dir:      dir,
-		Hostname: name,
-		// Keep the node registered: an ephemeral node is removed by Tailscale
-		// when it goes offline, and the phone would need a new sign-in.
-		Ephemeral: false,
-		Logf:      buf.logf,
-		UserLogf:  buf.logf,
-	}
-	if err := srv.Start(); err != nil {
-		_ = srv.Close()
-		return fmt.Errorf("tailscale did not start: %w", err)
+	srv, err := openNode(dir, name, key, buf)
+	if err != nil {
+		return err
 	}
 
-	server = srv
-	logs = buf
-	started = true
+	ctx, cancel := context.WithCancel(context.Background())
+	inst := &nodeInstance{srv: srv, buf: buf, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+
+	mu.Lock()
+	current = inst
 	last = nodeStatus{State: stateDisconnected, Hostname: name}
-	stopCh = make(chan struct{})
-	go watch(srv, buf, stopCh)
-	go beginLogin(srv)
+	mu.Unlock()
 
+	go watch(inst)
 	return nil
 }
 
@@ -103,32 +178,51 @@ func Start(stateDir, hostname string) error {
 // Open the link in a browser. The node then joins the tailnet of that account.
 func GetAuthURL() string {
 	mu.Lock()
-	buf := logs
+	inst := current
 	mu.Unlock()
-	if buf == nil {
+	if inst == nil {
 		return ""
 	}
-	return buf.authURL()
+	return inst.buf.authURL()
 }
 
-// StartLogin asks Tailscale for a sign-in link again.
+// StartLogin asks Tailscale for a sign-in link.
 //
-// A login that is already in progress keeps its link, and Tailscale sends the
-// same one back. When there is no login in progress, Tailscale makes a new
-// link. The phone calls this before it opens the sign-in page, so a link that
-// an earlier attempt got is not opened a second time.
+// It is a separate call on purpose: a start never opens a login, so a node
+// with a saved sign-in reconnects in silence. The phone calls this when the
+// person taps the sign-in button, and the node then makes a new link.
+//
+// The node may still be coming up, so this tries again for a few seconds
+// before it reports the problem.
 func StartLogin() error {
-	mu.Lock()
-	srv := server
-	mu.Unlock()
-	if srv == nil {
-		return errors.New("start the tailnet node first")
+	var lastErr error
+	for attempt := 0; attempt < 30; attempt++ {
+		mu.Lock()
+		inst := current
+		mu.Unlock()
+		if inst == nil {
+			return errors.New("start the tailnet node first")
+		}
+		if inst.ctx.Err() != nil {
+			return errors.New("the tailnet node stopped")
+		}
+		err := startLoginOn(inst)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		time.Sleep(200 * time.Millisecond)
 	}
-	lc, err := srv.LocalClient()
+	return lastErr
+}
+
+// startLoginOn asks one node for a sign-in link.
+func startLoginOn(inst *nodeInstance) error {
+	lc, err := inst.srv.LocalClient()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(inst.ctx, loginTimeout)
 	defer cancel()
 	return lc.StartLoginInteractive(ctx)
 }
@@ -142,11 +236,11 @@ func StartLogin() error {
 // address of the phone when it is connected.
 func GetStatus() string {
 	mu.Lock()
-	status, buf := last, logs
+	inst, status := current, last
 	mu.Unlock()
 
-	if buf != nil && status.State != stateConnected {
-		if url := buf.authURL(); url != "" {
+	if inst != nil && status.State != stateConnected {
+		if url := inst.buf.authURL(); url != "" {
 			status.AuthURL = url
 		}
 	}
@@ -164,10 +258,10 @@ func GetStatus() string {
 // HTTP client only, so no traffic leaves the tailnet.
 func SendCommand(targetHost string, port int, action, token string, timestamp int64, nonce string) (string, error) {
 	mu.Lock()
-	srv, status := server, last
+	inst, status := current, last
 	mu.Unlock()
 
-	if srv == nil {
+	if inst == nil {
 		return "", errors.New("start the tailnet node first")
 	}
 	if status.State != stateConnected {
@@ -178,7 +272,7 @@ func SendCommand(targetHost string, port int, action, token string, timestamp in
 	if err != nil {
 		return "", err
 	}
-	return dispatch(srv.HTTPClient(), cmd)
+	return dispatch(inst.srv.HTTPClient(), cmd)
 }
 
 // Stop turns the node off and keeps its identity on disk for the next start.
@@ -187,71 +281,92 @@ func Stop() error {
 	defer opMu.Unlock()
 
 	mu.Lock()
-	srv, done := server, stopCh
-	server, stopCh, logs, started = nil, nil, nil, false
+	inst := current
+	current = nil
 	last = nodeStatus{State: stateDisconnected}
 	mu.Unlock()
 
-	if done != nil {
-		close(done)
-	}
-	if srv != nil {
-		// Close waits for the listeners and the state lock, so the next Start
-		// finds the same Dir free and reuses the saved tailscaled.state.
-		return srv.Close()
-	}
-	return nil
+	return closeNode(inst)
 }
 
-// beginLogin asks Tailscale for a sign-in link when the node is not enrolled.
-// A node that is already signed in ignores this call.
-func beginLogin(srv *tsnet.Server) {
-	lc, err := srv.LocalClient()
-	if err != nil {
-		return
+// closeNode stops one node for good: the watcher first, so it cannot read a
+// closed node, then the server, so the next Start finds Dir free.
+func closeNode(inst *nodeInstance) error {
+	if inst == nil {
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	_ = lc.StartLoginInteractive(ctx)
+	inst.cancel()
+	select {
+	case <-inst.done:
+	case <-time.After(nodeStopWait):
+	}
+	// Close waits for the listeners and the state lock, so the next Start
+	// finds the same Dir free and reuses the saved tailscaled.state.
+	return inst.srv.Close()
 }
 
-// watch asks Tailscale for the node state until the node stops.
-func watch(srv *tsnet.Server, buf *logBuffer, done chan struct{}) {
-	lc, err := srv.LocalClient()
+// watch reads the node state until its instance stops.
+func watch(inst *nodeInstance) {
+	defer close(inst.done)
+
+	lc, err := inst.srv.LocalClient()
 	if err != nil {
-		setStatus(srv, nodeStatus{State: stateDisconnected, Detail: err.Error()})
+		setStatus(inst, nodeStatus{State: stateDisconnected, Detail: err.Error()})
 		return
 	}
-	ticker := time.NewTicker(statusPollDelay)
+
+	read := func() {
+		if inst.ctx.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(inst.ctx, statusPollLimit)
+		status, err := lc.Status(ctx)
+		cancel()
+		if err != nil || status == nil {
+			return
+		}
+		// Tailscale reports the sign-in link with the status; its log line is
+		// the fallback for a build that does not.
+		url := status.AuthURL
+		if url == "" {
+			url = inst.buf.authURL()
+		}
+		setStatus(inst, statusFromBackend(status.BackendState, status.Self, url, ""))
+	}
+
+	read()
+	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-done:
+		case <-inst.ctx.Done():
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), statusPollLimit)
-			status, err := lc.Status(ctx)
-			cancel()
-			if err != nil || status == nil {
-				continue
-			}
-			setStatus(srv, statusFromBackend(string(status.BackendState), status.Self, buf.authURL(), ""))
+			read()
 		}
 	}
 }
 
-// setStatus stores a state that one server reported. A watcher that a Stop has
-// already replaced must not write: its state belongs to the node before it.
-func setStatus(srv *tsnet.Server, next nodeStatus) {
+// setStatus stores a state that one node reported. A watcher of a node that
+// Stop has already removed must not write: its state belongs to the node
+// before it.
+func setStatus(inst *nodeInstance, next nodeStatus) {
 	mu.Lock()
 	defer mu.Unlock()
-	if !started || server != srv {
+	if inst == nil || current != inst {
 		return
 	}
 	if next.AuthURL == "" && last.AuthURL != "" && next.State == last.State {
 		next.AuthURL = last.AuthURL
 	}
 	last = next
+}
+
+// hasSavedIdentity reports whether the folder already holds a Tailscale state
+// with content, so the node has an identity to reuse.
+func hasSavedIdentity(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "tailscaled.state"))
+	return err == nil && info.Size() > 0
 }
 
 // prepareStateDir makes the state folder writable and points the Go and
