@@ -37,10 +37,12 @@ import { ConnectionPill } from '../components/ConnectionPill';
 import { LoginSheet } from '../components/LoginSheet';
 import { MediaCard } from '../components/MediaCard';
 import { ModeChip } from '../components/ModeChip';
+import { NodeOffCard } from '../components/NodeOffCard';
 import { ScheduleCard } from '../components/ScheduleCard';
 import { StatCell } from '../components/StatCell';
 import { useTailnetStatus } from '../network/tailnetStatus';
 import { isTailnetAvailable, useNodeStatus } from '../network/tailnetNode';
+import { isNodeOff } from '../network/tailnetView';
 import { requireDeviceUnlock } from '../security/deviceAuth';
 import type { HostConfig, HostStatus } from '../types';
 
@@ -85,7 +87,12 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
   const tailnet = useTailnetStatus(config);
   // The node is separate from the host: it can be off while a host is saved.
   const [node] = useNodeStatus(5000);
-  const nodeOff = isTailnetAvailable() && !node.on;
+  // The person turned the node off on purpose. A host call can only fail, so
+  // the screen shows the turn-on card instead and stops polling.
+  const nodeOff = isTailnetAvailable() && isNodeOff(node);
+  // A node that is starting is not connected yet either. A host call then can
+  // only fail, so the screen waits one poll instead of showing an error.
+  const tailnetUp = !isTailnetAvailable() || node.state === 'connected';
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -105,6 +112,11 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
   }, []);
 
   const refresh = useCallback(async () => {
+    // No host call while the private network is off or still starting: it
+    // would only fail.
+    if (nodeOff || !tailnetUp) {
+      return;
+    }
     setRefreshing(true);
     try {
       const next = await fetchStatus(config);
@@ -124,13 +136,17 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
     } finally {
       setRefreshing(false);
     }
-  }, [config]);
+  }, [config, nodeOff, tailnetUp]);
 
   useEffect(() => {
+    if (nodeOff || !tailnetUp) {
+      setError(null);
+      return;
+    }
     refresh();
     const id = setInterval(refresh, REFRESH_MS);
     return () => clearInterval(id);
-  }, [refresh]);
+  }, [refresh, nodeOff, tailnetUp]);
 
   useEffect(() => {
     if (power?.action !== 'reboot') {
@@ -313,6 +329,35 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
         ? `Idle for ${formatDuration(screen.secondsActive)}`
         : `${screen?.sessionType === 'x11' ? 'X11' : (screen?.sessionType ?? '')} Cinnamon desktop`;
 
+  // The node is off: one card, one button, and no host calls. A saved sign-in
+  // makes the start instant, and the screen returns to the dashboard by itself
+  // once the node connects.
+  if (nodeOff) {
+    return (
+      <ScrollView
+        className="flex-1 bg-ink-950"
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40 }}
+      >
+        <View className="flex-row items-start justify-between">
+          <View>
+            <Text className="text-[11px] uppercase tracking-[4px] text-fog-500">Latch</Text>
+            <Text className="mt-1 text-2xl font-semibold text-fog-100">{config.label}</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+            onPress={onOpenSettings}
+            className="rounded-2xl border border-ink-700 bg-ink-900 p-3"
+          >
+            <Settings size={20} color="#C3CBD8" />
+          </Pressable>
+        </View>
+
+        <NodeOffCard hostLabel={config.label} />
+      </ScrollView>
+    );
+  }
+
   return (
     <ScrollView
       className="flex-1 bg-ink-950"
@@ -340,16 +385,6 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
         <ConnectionPill state={tailnet.state} />
         {config ? <ModeChip config={config} /> : null}
       </View>
-
-      {nodeOff ? (
-        <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">
-          <Ionicons name="cloud-offline-outline" size={18} color="#F2C14E" />
-          <Text className="ml-3 flex-1 text-sm text-fog-300">
-            The embedded tailnet is off. Turn the node on in Settings to reach {config.label}.
-            Your Tailscale sign-in is kept.
-          </Text>
-        </View>
-      ) : null}
 
       {error ? (
         <View className="mt-4 flex-row items-start rounded-2xl border border-ink-700 bg-ink-900 p-4">

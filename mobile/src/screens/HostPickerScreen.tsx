@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import { ActionButton } from '../components/ActionButton';
-import { listPeers, useNodeStatus } from '../network/tailnetNode';
+import { NodeOffCard } from '../components/NodeOffCard';
+import { isTailnetAvailable, listPeers, useNodeStatus } from '../network/tailnetNode';
 import type { TailnetPeer } from '../network/tailnetNode';
+import { isNodeOff } from '../network/tailnetView';
 
 const PEER_POLL_MS = 5000;
 
@@ -19,9 +21,16 @@ type Props = {
 export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
   const [peers, setPeers] = useState<TailnetPeer[]>([]);
   const [node] = useNodeStatus(3000);
+  // The person turned the node off on purpose. No host call can work, and the
+  // card turns it back on with the saved sign-in.
+  const off = isTailnetAvailable() && isNodeOff(node);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
+    if (off) {
+      setPeers([]);
+      return;
+    }
     const read = () => {
       const next = listPeers();
       setPeers((prev) =>
@@ -37,7 +46,7 @@ export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
     read();
     const timer = setInterval(read, PEER_POLL_MS);
     return () => clearInterval(timer);
-  }, [tick]);
+  }, [tick, off]);
 
   const connected = node.state === 'connected';
 
@@ -63,7 +72,9 @@ export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
         These are the machines in your tailnet. Tap the Mint laptop that runs the Latch host.
       </Text>
 
-      {peers.length === 0 ? (
+      {off ? (
+        <NodeOffCard />
+      ) : peers.length === 0 ? (
         <View className="mt-8 rounded-2xl border border-ink-700 bg-ink-900 p-5">
           <View className="flex-row items-center">
             <Laptop size={18} color="#8A94A6" />
@@ -108,9 +119,15 @@ export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
         </View>
       )}
 
-      <View className="mt-8">
-        <ActionButton label="Refresh" onPress={() => setTick((value) => value + 1)} variant="ghost" />
-      </View>
+      {off ? null : (
+        <View className="mt-8">
+          <ActionButton
+            label="Refresh"
+            onPress={() => setTick((value) => value + 1)}
+            variant="ghost"
+          />
+        </View>
+      )}
 
       <Pressable
         accessibilityRole="button"
