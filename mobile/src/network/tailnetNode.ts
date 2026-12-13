@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import * as Tailnet from '../../modules/latch-tailnet/src/LatchTailnet';
+import { resetLoginSheet } from './tailnetSheet';
 import type {
   HttpRequestOptions,
   TailnetAction,
@@ -25,20 +26,28 @@ export const readStatus = Tailnet.readStatus;
 
 export const readAuthURL = Tailnet.readAuthURL;
 
+export const readSignedIn = Tailnet.readSignedIn;
+
 export const dismissLoginSheet = Tailnet.dismissLoginSheet;
 
 /**
  * Start the node. The node stays on after the app closes, and it keeps the
  * same identity, so a stop and a start need no new sign-in.
+ *
+ * An auth key joins the node with no sign-in page. Leave it out for the normal
+ * sign-in.
  */
-export async function startNode(): Promise<void> {
-  await Tailnet.startNode(NODE_HOSTNAME);
+export async function startNode(authKey = ''): Promise<void> {
+  await Tailnet.startNode(NODE_HOSTNAME, authKey);
 }
 
-/** Wait for the sign-in link, which arrives a moment after a start. */
+/**
+ * Wait for the sign-in link, which arrives a moment after a sign-in request.
+ * The link comes from the node state first, then from its log line.
+ */
 export async function waitForAuthURL(): Promise<string> {
   for (let i = 0; i < 20; i += 1) {
-    const url = readAuthURL();
+    const url = readStatus().authURL || readAuthURL();
     if (url) {
       return url;
     }
@@ -51,16 +60,18 @@ export async function waitForAuthURL(): Promise<string> {
  * Turn the node on and return the fresh Tailscale sign-in link. A node that is
  * already connected needs no link, so the caller gets ''.
  *
- * Tailscale keeps the link of a login that is already open, and makes a new
- * one when there is none. Asking first means an old link is never opened.
+ * A start opens no sign-in page: a node with a saved sign-in reconnects by
+ * itself, so the app waits for that before it asks Tailscale for a link. After
+ * a sign-out there is nothing to wait for, so the request goes at once and the
+ * new node makes its own link.
  */
 export async function signInToTailnet(): Promise<string> {
   await startNode();
-  if (readStatus().state === 'connected') {
+  if (readSignedIn() && (await waitForConnection(8_000))) {
     return '';
   }
-  await Tailnet.startLogin().catch(() => undefined);
-  return readAuthURL() || (await waitForAuthURL());
+  await Tailnet.startLogin();
+  return readStatus().authURL || readAuthURL() || (await waitForAuthURL());
 }
 
 /**
@@ -89,12 +100,31 @@ export async function waitForConnection(ms: number): Promise<boolean> {
 
 /** Stop the node and keep the sign-in for the next start. */
 export async function stopNode(): Promise<void> {
+  resetLoginSheet();
   await Tailnet.stopNode();
 }
 
 /** Stop the node and erase the sign-in. The next start asks for a login. */
 export async function signOutNode(): Promise<void> {
+  resetLoginSheet();
   await Tailnet.signOut();
+}
+
+/**
+ * Sign in with a Tailscale auth key instead of the sign-in page.
+ *
+ * No sheet opens: the node uses the key to join the tailnet on its own. A node
+ * that is already up keeps its old sign-in, so it is stopped first. The node
+ * is only signed in when it reports "connected", as with the page sign-in.
+ */
+export async function signInWithAuthKey(authKey: string): Promise<boolean> {
+  const key = authKey.trim();
+  if (!key) {
+    throw new Error('Type the Tailscale auth key first.');
+  }
+  await stopNode();
+  await startNode(key);
+  return waitForConnection(45_000);
 }
 
 /** The other machines in the tailnet, for the host picker. */

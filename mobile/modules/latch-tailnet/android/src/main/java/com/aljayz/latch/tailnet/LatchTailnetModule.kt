@@ -7,6 +7,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The thin bridge between JavaScript and the Go tsnet layer.
@@ -19,6 +20,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LatchTailnetModule : Module() {
   /** True while a sign-in sheet is over the app. */
   private val loginWatch = AtomicBoolean(false)
+
+  /**
+   * The watch that counts now. A stop, a sign-out or a new sign-in moves the
+   * number on, so a watchdog of an earlier sign-in leaves at once and cannot
+   * bring Latch back for a page that is already gone.
+   */
+  private val loginGeneration = AtomicInteger(0)
 
   /**
    * The Android context, or a clear error. The node folder needs it, and so
@@ -50,32 +58,40 @@ class LatchTailnetModule : Module() {
    * must not wait for a screen to read the status.
    */
   private fun watchLogin() {
-    if (!loginWatch.compareAndSet(false, true)) {
-      return
-    }
+    // This watch owns the login now. An older thread sees a new number and
+    // leaves, even if it was in the middle of its one-second sleep.
+    val mine = loginGeneration.incrementAndGet()
+    loginWatch.set(true)
     Thread {
       val limit = System.currentTimeMillis() + 10 * 60 * 1000L
-      while (loginWatch.get() && System.currentTimeMillis() < limit) {
+      while (loginGeneration.get() == mine && System.currentTimeMillis() < limit) {
         val connected = runCatching {
           JSONObject(Tailnet.getStatus()).optString("state") == "connected"
         }.getOrDefault(false)
         if (connected) {
-          if (loginWatch.compareAndSet(true, false)) {
+          if (loginGeneration.compareAndSet(mine, mine + 1)) {
+            loginWatch.set(false)
             bringToFront()
           }
           return@Thread
         }
         Thread.sleep(1000)
       }
-      loginWatch.set(false)
+      if (loginGeneration.get() == mine) {
+        loginWatch.set(false)
+      }
     }.start()
   }
 
   /**
-   * Stop the sign-in watchdog. A node that goes off opens no page, so the poll
-   * must not run on for ten more minutes.
+   * Stop the sign-in watchdog and drop the sheet it watched.
+   *
+   * A stop or a sign-out opens no page, so the poll must not run on for ten
+   * more minutes, and a later sign-in must start from a clean state, exactly
+   * like the first one after a cold launch.
    */
   private fun cancelLoginWatch() {
+    loginGeneration.incrementAndGet()
     loginWatch.set(false)
   }
 
@@ -91,10 +107,14 @@ class LatchTailnetModule : Module() {
       Thread { NodeControl.restore(android.applicationContext) }.start()
     }
 
-    AsyncFunction("start") { hostname: String ->
+    /**
+     * Start the node. authKey joins it with no sign-in page; "" is the normal
+     * sign-in.
+     */
+    AsyncFunction("start") { hostname: String, authKey: String ->
       val android = context()
       // The folder keeps the identity, and the service keeps the process.
-      NodeControl.startNode(android, hostname)
+      NodeControl.startNode(android, hostname, authKey)
       TailnetService.start(android)
     }
 
@@ -102,7 +122,10 @@ class LatchTailnetModule : Module() {
 
     Function("getAuthURL") { Tailnet.getAuthURL() }
 
-    /** Ask Tailscale for the sign-in link again, before the page is opened. */
+    /**
+     * Ask Tailscale for the sign-in link, before the page is opened. The node
+     * may still be coming up, so the Go side tries again for a few seconds.
+     */
     AsyncFunction("startLogin") {
       Tailnet.startLogin()
       watchLogin()
@@ -113,7 +136,10 @@ class LatchTailnetModule : Module() {
      * sheet was open in this session.
      */
     Function("dismissLoginSheet") {
+      // Take the watch number up first, so its thread cannot bring Latch back
+      // again after this close.
       val open = loginWatch.getAndSet(false)
+      loginGeneration.incrementAndGet()
       if (open) {
         bringToFront()
       }

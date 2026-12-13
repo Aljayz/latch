@@ -8,15 +8,15 @@ import {
   signInToTailnet,
   waitForConnection,
 } from './tailnetNode';
+import { isLoginSheetOpen, setLoginSheetOpen } from './tailnetSheet';
+
+export { isLoginSheetOpen };
 
 /** How long the node gets to confirm a sign-in after the sheet closes. */
 const CONNECT_WAIT_MS = 25_000;
 
 /** How often the open sheet asks whether the node connected. */
 const WATCH_MS = 1_000;
-
-/** True while a sign-in sheet is over the app in this session. */
-let sheetOpen = false;
 
 /** A sign-in that finished, or a newer link to show when it did not. */
 export type SignInOutcome = {
@@ -25,11 +25,6 @@ export type SignInOutcome = {
   /** A link that Tailscale made after the sheet closed. '' when there is none. */
   freshURL: string;
 };
-
-/** True while the app has a sign-in sheet open. */
-export function isLoginSheetOpen(): boolean {
-  return sheetOpen;
-}
 
 /**
  * Open the Tailscale sign-in page in an in-app browser sheet: a Chrome Custom
@@ -43,7 +38,7 @@ export async function openTailnetLogin(url: string): Promise<void> {
   if (!url) {
     throw new Error('The sign-in link is not ready yet. Wait a moment.');
   }
-  sheetOpen = true;
+  setLoginSheetOpen(true);
 
   // The node reports the sign-in on its own connection. Bring Latch back then,
   // so the person lands in the app without closing the page by hand.
@@ -68,7 +63,7 @@ export async function openTailnetLogin(url: string): Promise<void> {
     ]);
   } finally {
     clearInterval(timer);
-    sheetOpen = false;
+    setLoginSheetOpen(false);
   }
 }
 
@@ -79,7 +74,7 @@ export async function openTailnetLogin(url: string): Promise<void> {
  * the native side brings Latch back to the front. iOS closes its own sheet.
  */
 export function closeTailnetLogin(): void {
-  if (!sheetOpen) {
+  if (!isLoginSheetOpen()) {
     return;
   }
   try {
