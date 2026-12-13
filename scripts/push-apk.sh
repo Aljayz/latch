@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copy the newest built APK to the phone over MTP.
-# Older Latch APKs in the same folder are removed first, so the phone keeps
-# only the new one.
+# Older Latch APKs in the repo root are removed first, so the root keeps only
+# the new one, and older Latch APKs on the phone are removed too, so the phone
+# keeps only the new one.
 #
 # The newest APK is the one with the highest version in its file name, so an
 # older build that was copied again cannot win. No file name is needed.
@@ -24,6 +25,17 @@ if [ -z "${apk:-}" ]; then
   exit 1
 fi
 name=$(basename "$apk")
+
+# Keep the repo root tidy: remove every other Latch APK there, so only the
+# build that this run sends is left.
+for old in "$root"/Latch-v*-mobile.apk; do
+  [ -e "$old" ] || continue
+  if [ "$old" = "$apk" ]; then
+    continue
+  fi
+  rm -f "$old"
+  printf 'Removed old %s from the repo root.\n' "$(basename "$old")"
+done
 
 command -v gio >/dev/null 2>&1 || {
   printf 'gio is missing. Install gvfs with: sudo apt install gvfs-backends\n' >&2

@@ -2,14 +2,14 @@
   "expo": {
     "name": "Latch",
     "slug": "latch",
-    "version": "1.5.8",
+    "version": "1.6.3",
     "orientation": "portrait",
     "scheme": "latch",
     "userInterfaceStyle": "dark",
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.aljayz.latch",
-      "versionCode": 10508,
+      "versionCode": 10603,
       "adaptiveIcon": {
         "foregroundImage": "./assets/ic_launcher_foreground.png",
         "backgroundImage": "./assets/ic_launcher_background.png",
@@ -32,7 +32,8 @@
         }
       ],
       "expo-font",
-      "expo-local-authentication"
+      "expo-local-authentication",
+      "expo-web-browser"
     ]
   }
 }
