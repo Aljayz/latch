@@ -15,7 +15,7 @@ import (
 const (
 	requestTimeout = 15 * time.Second
 	maxRequestBody = 64 << 10
-	maxTimeoutMs   = 30000
+	maxTimeoutMs   = 60000
 )
 
 // allowedPaths is the full set of laptop routes the app may call. A route is
@@ -29,6 +29,13 @@ var allowedPaths = map[string]bool{
 	"/reboot":   true,
 	"/shutdown": true,
 	"/tuning":   true,
+	// Log in at the greeter, with the password or with a passkey.
+	"/login":                          true,
+	"/login/passkey":                  true,
+	"/login/passkey/options":          true,
+	"/login/passkey/register":         true,
+	"/login/passkey/remove":           true,
+	"/login/passkey/register/options": true,
 }
 
 // allowedHeaders keeps the app from sending anything else to the laptop.
@@ -51,7 +58,7 @@ type httpReply struct {
 // package and not in the Android system. So every host call goes through here.
 //
 // Only GET and POST reach an allowlisted laptop path, and only three headers
-// are sent. timeoutMs is the limit for one request, capped at 30 seconds.
+// are sent. timeoutMs is the limit for one request, capped at 60 seconds.
 func Request(method, target, headersJSON, bodyText string, timeoutMs int) (string, error) {
 	mu.Lock()
 	srv, status := server, last
@@ -69,9 +76,15 @@ func Request(method, target, headersJSON, bodyText string, timeoutMs int) (strin
 		return "", err
 	}
 
+	// A login types the password and then waits for a session, so it may ask
+	// for longer than a normal call. Too big a request is cut to the cap, not
+	// sent with a shorter limit: the laptop would keep working on it.
 	timeout := time.Duration(timeoutMs) * time.Millisecond
-	if timeout <= 0 || timeout > maxTimeoutMs*time.Millisecond {
+	if timeout <= 0 {
 		timeout = requestTimeout
+	}
+	if timeout > maxTimeoutMs*time.Millisecond {
+		timeout = maxTimeoutMs * time.Millisecond
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

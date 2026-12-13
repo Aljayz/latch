@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Callable
 
 SOCKET_PATH = os.environ.get("LATCH_LOGIN_SOCKET", "/run/latch-login/sock")
-# The helper may wait 20 seconds for a session, so wait a little longer.
-CALL_TIMEOUT = 30.0
+# The helper may type for 15 seconds and then wait 20 seconds for a session,
+# so wait longer than both together.
+CALL_TIMEOUT = 45.0
 
 
 class LoginError(RuntimeError):

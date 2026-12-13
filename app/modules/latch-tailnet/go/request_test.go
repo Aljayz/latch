@@ -29,6 +29,24 @@ func TestBuildRequestPostsAJsonBody(t *testing.T) {
 	}
 }
 
+func TestBuildRequestAcceptsTheLoginPaths(t *testing.T) {
+	paths := []string{
+		"/login",
+		"/login/passkey",
+		"/login/passkey/options",
+		"/login/passkey/register",
+		"/login/passkey/register/options",
+		"/login/passkey/remove",
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			if _, err := buildRequest("POST", "https://mint.tailnet.ts.net"+path, "", `{}`); err != nil {
+				t.Fatalf("buildRequest(%s): %v", path, err)
+			}
+		})
+	}
+}
+
 func TestBuildRequestRefusesBadInput(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -43,6 +61,7 @@ func TestBuildRequestRefusesBadInput(t *testing.T) {
 		{"user part", "GET", "https://u:p@mint/status", "", "", "user part"},
 		{"other path", "POST", "https://mint/shell", "", "", "may not call"},
 		{"path trick", "POST", "https://mint/lock/../shell", "", "", "may not call"},
+		{"login trick", "POST", "https://mint/login/../shell", "", "", "may not call"},
 		{"bad host", "GET", "https://mint_evil/status", "", "", "not a tailnet address"},
 		{"other header", "GET", "https://mint/status", `{"X-Evil":"1"}`, "", "is not allowed"},
 		{"bad headers", "GET", "https://mint/status", `["a"]`, "", "not a JSON object"},

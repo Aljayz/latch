@@ -54,10 +54,11 @@ export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 export JAVA_HOME=${JAVA_HOME:-$HOME/.local/opt/jdk-17.0.21.1+2}
 
 # The embedded tsnet library is a large binary and is not kept in git, so
-# build it when it is missing. The Gradle build needs it.
+# build it when it is missing or older than its Go code. The Gradle build needs
+# it, and a stale copy would hide a change in the Go layer.
 aar="$root/app/modules/latch-tailnet/android/libs/latchtailnet.aar"
-if [ ! -f "$aar" ]; then
-  printf 'The embedded tailnet library is missing. Building it now.\n'
+if [ ! -f "$aar" ] || [ -n "$(find "$root/app/modules/latch-tailnet/go" -name '*.go' -newer "$aar" -print -quit)" ]; then
+  printf 'The embedded tailnet library is missing or out of date. Building it now.\n'
   "$root/scripts/build-tailnet-aar.sh"
 fi
 

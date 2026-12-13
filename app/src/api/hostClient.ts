@@ -331,7 +331,7 @@ export function loginWithPassword(config: HostConfig, password: string): Promise
   return request<LoginResult>(config, '/login', {
     method: 'POST',
     body: { password },
-    timeoutMs: 40000,
+    timeoutMs: 50000,
   });
 }
 
@@ -349,7 +349,7 @@ export function loginWithPasskey(
   return request<LoginResult>(config, '/login/passkey', {
     method: 'POST',
     body: { ...answer, challenge },
-    timeoutMs: 40000,
+    timeoutMs: 50000,
   });
 }
 
