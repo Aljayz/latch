@@ -12,10 +12,11 @@ Python 3 and the standard library, nothing else. The daemon binds
 | GET    | `/time`   | bearer | Screensaver active seconds                 |
 | POST   | `/lock`   | bearer | Locks the session; 503 `no-session` before login |
 | POST   | `/unlock` | bearer | Unlocks it; 403 when disabled, 429 when too soon, 503 before login |
+| POST   | `/logout` | bearer | Ends the desktop session with logind; 503 before login |
 | POST   | `/reboot` | bearer | Queues `systemctl reboot`; 202 Accepted           |
 | POST   | `/shutdown` | bearer | Queues `systemctl poweroff`; 202 Accepted       |
 | GET    | `/tuning` | bearer | Boreas state: mode, temps, fans, light, limit |
-| POST   | `/tuning` | bearer | One allowlisted Boreas command, JSON body       |
+| POST   | `/tuning` | bearer | One allowlisted Boreas command, JSON body. `auraEffect` and `auraSpeed` go to the daemon socket; `rogKey` and `fanKey` use `boreasctl` |
 | GET    | `/media` | bearer | Player, track and output volume                 |
 | POST   | `/media` | bearer | One allowlisted player or volume command        |
 | GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting     |

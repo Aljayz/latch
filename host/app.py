@@ -196,6 +196,18 @@ class HostService:
         log.info("screen locked via %s", method)
         return 200, {"locked": True, "method": method, "timestamp": _now()}
 
+    def logout(self) -> tuple[int, dict]:
+        """End the laptop's desktop session. The laptop shows its login screen."""
+        missing = self._no_session()
+        if missing:
+            return missing
+        try:
+            method = self.screen.logout()
+        except screensaver.ScreensaverError as exc:
+            return 503, {"error": str(exc), "code": exc.code}
+        log.warning("desktop session ended remotely via %s", method)
+        return 200, {"loggedOut": True, "method": method, "timestamp": _now()}
+
     def unlock(self) -> tuple[int, dict]:
         if not self.allow_unlock:
             return 403, {
@@ -537,6 +549,10 @@ class LatchHandler(BaseHTTPRequestHandler):
         if path == "/unlock":
             if self._require_auth():
                 self._send(*self.service.unlock())
+            return
+        if path == "/logout":
+            if self._require_auth():
+                self._send(*self.service.logout())
             return
         if path == "/reboot":
             if self._require_auth():

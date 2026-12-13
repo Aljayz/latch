@@ -178,6 +178,20 @@ def lock() -> str:
     return f"{COMMAND} --lock"
 
 
+def logout() -> str:
+    """End the desktop session and return the method that did it.
+
+    logind ends the session on its own, so this works in an X11 session and in
+    a Wayland one. The laptop shows its login screen afterwards.
+    """
+    found = session.find()
+    if not found:
+        raise ScreensaverError(NO_SESSION, "no-session")
+    if session.terminate(found["id"]):
+        return "loginctl terminate-session"
+    raise ScreensaverError("logind did not end the session")
+
+
 def unlock() -> str:
     """Unlock the screen and return the method that did it.
 

@@ -127,3 +127,8 @@ def lock(session_id: str) -> bool:
 def unlock(session_id: str) -> bool:
     """Ask logind to unlock a session. True when the request was accepted."""
     return _act("unlock-session", session_id)
+
+
+def terminate(session_id: str) -> bool:
+    """Ask logind to end a session. The desktop goes back to the login screen."""
+    return _act("terminate-session", session_id)

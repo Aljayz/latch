@@ -214,6 +214,8 @@ def test_status_normalises_the_boreas_state(ready, monkeypatch):
         "gpuMode": False,
         "fanCurves": True,
         "aura": True,
+        "auraSpeed": False,
+        "keyActions": False,
     }
 
 

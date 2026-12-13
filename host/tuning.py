@@ -13,11 +13,14 @@ import logging
 import os
 import platform
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
 BOREASCTL = os.environ.get("LATCH_BOREASCTL_BIN", "boreasctl")
 BOREASD = os.environ.get("LATCH_BOREASD_BIN", "boreasd")
+# The command line has no aura effect or speed, but the daemon socket does.
+BOREAS_SOCKET = os.environ.get("LATCH_BOREAS_SOCKET", "/run/boreas.sock")
 TIMEOUT = float(os.environ.get("LATCH_TUNING_TIMEOUT", "6"))
 
 DMI_DIR = Path(os.environ.get("LATCH_DMI_DIR", "/sys/class/dmi/id"))
@@ -35,6 +38,26 @@ MODES = ("silent", "balanced", "turbo")
 GPU_MODES = ("eco", "standard", "optimized", "ultimate", "smart")
 CHARGE_MIN, CHARGE_MAX = 40, 100
 TEMP_MIN, TEMP_MAX = 75, 95
+AURA_MODES = (
+    "static",
+    "breathe",
+    "cycle",
+    "rainbow",
+    "star",
+    "rain",
+    "highlight",
+    "laser",
+    "ripple",
+    "strobe",
+    "comet",
+    "flash",
+    "heatmap",
+    "gpu",
+    "battery",
+)
+AURA_SPEEDS = ("slow", "normal", "fast")
+ROG_KEY_ACTIONS = ("open", "next", "none")
+FAN_KEY_ACTIONS = ("next", "none")
 
 log = logging.getLogger("latchd.tuning")
 
@@ -209,7 +232,17 @@ def _unavailable(caps: dict) -> dict:
         "fans": {"cpu": None, "gpu": None},
         "temps": {"cpu": None, "gpu": None},
         "keyboard": {"brightness": None, "max": 0},
-        "aura": {"device": False, "mode": None, "color": None, "oneColor": False, "modes": []},
+        "aura": {
+            "device": False,
+            "mode": None,
+            "color": None,
+            "speed": None,
+            "oneColor": False,
+            "modes": [],
+        },
+        "rogKey": None,
+        "fanKey": None,
+        "keysListening": False,
         "cpuTemp": {"min": None, "max": None, "target": None, "state": None},
         "gpu": None,
         "fanCurves": [],
@@ -223,6 +256,8 @@ def _unavailable(caps: dict) -> dict:
             "gpuMode": False,
             "fanCurves": False,
             "aura": False,
+            "auraSpeed": False,
+            "keyActions": False,
         },
     }
 
@@ -235,9 +270,12 @@ def _normalise(raw: dict) -> dict:
         if isinstance(item, dict) and isinstance(item.get("name"), str)
     ]
 
-    profile = raw.get("profile")
-    if not isinstance(profile, str):
-        profile = _mode_name(modes, raw.get("mode"))
+    # The mode id names the chosen mode, and its name is what the app shows.
+    # Boreas also reports a hardware profile, but that one says "performance"
+    # for Turbo and "quiet" for Silent, so the app could not match a button.
+    profile = _mode_name(modes, raw.get("mode"))
+    if profile is None and isinstance(raw.get("profile"), str):
+        profile = raw["profile"].lower()
 
     battery = raw.get("battery") if isinstance(raw.get("battery"), dict) else {}
     fans = raw.get("fans") if isinstance(raw.get("fans"), dict) else {}
@@ -285,9 +323,13 @@ def _normalise(raw: dict) -> dict:
             "device": aura_device,
             "mode": aura.get("mode") if isinstance(aura.get("mode"), str) else None,
             "color": aura_color,
+            "speed": aura.get("speed") if isinstance(aura.get("speed"), str) else None,
             "oneColor": bool(raw.get("aura_one_color")),
             "modes": [str(name) for name in raw.get("aura_modes") or [] if isinstance(name, str)],
         },
+        "rogKey": raw.get("rog_key") if isinstance(raw.get("rog_key"), str) else None,
+        "fanKey": raw.get("fan_key") if isinstance(raw.get("fan_key"), str) else None,
+        "keysListening": bool(raw.get("keys_listening")),
         "cpuTemp": {
             "min": _int(cpu_temp.get("min")),
             "max": _int(cpu_temp.get("max")),
@@ -308,6 +350,9 @@ def _normalise(raw: dict) -> dict:
             "gpuMode": gpu is not None,
             "fanCurves": bool(fan_curves),
             "aura": aura_device,
+            "auraSpeed": isinstance(aura.get("speed"), str),
+            "keyActions": isinstance(raw.get("rog_key"), str)
+            or isinstance(raw.get("fan_key"), str),
         },
     }
 
@@ -319,6 +364,65 @@ def status() -> dict:
         log.info("tuning unavailable: %s", caps["reason"])
         return _unavailable(caps)
     return _normalise(raw)
+
+
+def _daemon(payload: dict) -> dict:
+    """Send one command to boreasd and return its reply.
+
+    The daemon owns the keyboard lighting, and only its socket can set an aura
+    effect or its speed. The socket is a local file, so this stays on the host.
+    """
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(TIMEOUT)
+            sock.connect(BOREAS_SOCKET)
+            sock.sendall((json.dumps(payload) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+    except OSError as exc:
+        raise TuningError(f"Boreas did not answer: {exc}", "unavailable") from exc
+    try:
+        reply = json.loads(buf or b"{}")
+    except ValueError as exc:
+        raise TuningError("Boreas sent a reply the daemon cannot read", "unavailable") from exc
+    if not isinstance(reply, dict) or not reply.get("ok"):
+        detail = reply.get("error") if isinstance(reply, dict) else None
+        raise TuningError(str(detail or "Boreas refused the change"), "tuning")
+    return reply
+
+
+def _set_aura(mode: str | None = None, speed: str | None = None) -> None:
+    """Change the keyboard effect or its speed, and keep the current colors."""
+    raw = _raw_status()
+    current = raw.get("aura") if isinstance(raw.get("aura"), dict) else {}
+
+    chosen = mode or (current.get("mode") if isinstance(current.get("mode"), str) else "static")
+    if chosen not in AURA_MODES:
+        raise TuningError(f"unknown keyboard effect {chosen!r}", "invalid")
+
+    picked = speed or (
+        current.get("speed") if current.get("speed") in AURA_SPEEDS else "normal"
+    )
+    if picked not in AURA_SPEEDS:
+        raise TuningError("the effect speed must be slow, normal or fast", "invalid")
+
+    color = current.get("color")
+    if not (isinstance(color, list) and len(color) >= 3):
+        color = [255, 0, 0]
+    payload = {
+        "cmd": "set_aura",
+        "mode": chosen,
+        "color": [_int(c) or 0 for c in color[:3]],
+        "speed": picked,
+    }
+    color2 = current.get("color2")
+    if isinstance(color2, list) and len(color2) >= 3:
+        payload["color2"] = [_int(c) or 0 for c in color2[:3]]
+    _daemon(payload)
 
 
 def _command(action: str, value) -> list[str]:
@@ -358,6 +462,16 @@ def _command(action: str, value) -> list[str]:
             raise TuningError("unknown GPU mode", "invalid")
         return [BOREASCTL, "gpu", value.lower()]
 
+    if action == "rogKey":
+        if not isinstance(value, str) or value.lower() not in ROG_KEY_ACTIONS:
+            raise TuningError("the ROG key must open Boreas, pick the next mode or do nothing", "invalid")
+        return [BOREASCTL, "rog-key", value.lower()]
+
+    if action == "fanKey":
+        if not isinstance(value, str) or value.lower() not in FAN_KEY_ACTIONS:
+            raise TuningError("the fan key must pick the next mode or do nothing", "invalid")
+        return [BOREASCTL, "fan-key", value.lower()]
+
     raise TuningError(f"unknown tuning action {action!r}", "invalid")
 
 
@@ -370,6 +484,24 @@ def apply(action: str, value) -> dict:
     caps, _ = _probe()
     if not caps["available"]:
         raise TuningError(caps["reason"] or "Boreas is not available", "unavailable")
+
+    # The lighting effect and its speed go to the daemon socket, not the tool.
+    if action in ("auraEffect", "auraSpeed"):
+        if not isinstance(value, str) or value.lower() not in (
+            AURA_MODES if action == "auraEffect" else AURA_SPEEDS
+        ):
+            raise TuningError(
+                "unknown keyboard effect"
+                if action == "auraEffect"
+                else "the effect speed must be slow, normal or fast",
+                "invalid",
+            )
+        _set_aura(
+            mode=value.lower() if action == "auraEffect" else None,
+            speed=value.lower() if action == "auraSpeed" else None,
+        )
+        log.info("tuning command: set_aura via %s", BOREAS_SOCKET)
+        return status()
 
     argv = _command(action, value)
     proc = _run(argv)
