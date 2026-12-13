@@ -8,8 +8,6 @@ Every route except /health needs a bearer token from the env file.
 from __future__ import annotations
 
 import argparse
-import getpass
-import hashlib
 import hmac
 import json
 import logging
@@ -23,7 +21,6 @@ from pathlib import Path
 
 import login as login_module
 import media as media_module
-import passkey
 import power as power_module
 import schedule as schedule_module
 import screensaver
@@ -83,7 +80,6 @@ class HostService:
         schedule=schedule_module,
         login_helper=None,
         allow_login: bool | None = None,
-        passkeys_path=None,
     ) -> None:
         self.token = token
         self.battery_reader = battery_reader
@@ -103,19 +99,6 @@ class HostService:
         self.login_helper = login_helper or login_module.Helper()
         self.allow_login = _flag("LATCH_ALLOW_LOGIN") if allow_login is None else allow_login
         self.attempts = login_module.Attempts()
-        self.states = login_module.States()
-        self.passkeys = login_module.Store(
-            Path(passkeys_path)
-            if passkeys_path
-            else Path.home() / ".local/state/latchd/passkeys.json"
-        )
-        self.rp_id = os.environ.get("LATCH_RP_ID", "").strip()
-        self.rp_origins = [
-            origin.strip()
-            for origin in os.environ.get("LATCH_RP_ORIGINS", "").split(",")
-            if origin.strip()
-        ]
-        self._server_cache = None
 
     def authorized(self, header: str | None) -> bool:
         if not header or not header.lower().startswith(AUTH_SCHEME):
@@ -231,17 +214,8 @@ class HostService:
     # -- login ----------------------------------------------------------
 
     def login_supported(self) -> bool:
-        """True when this host can log you in: the switch, the RP ID and an origin."""
-        return bool(self.allow_login and self.rp_id and self.rp_origins)
-
-    def _passkey_server(self):
-        if self._server_cache is None and self.login_supported():
-            try:
-                self._server_cache = passkey.server(self.rp_id, self.rp_origins)
-            except Exception:  # pragma: no cover - defensive
-                log.warning("cannot build the passkey server")
-                self._server_cache = None
-        return self._server_cache
+        """True when this host may type a password into its login screen."""
+        return bool(self.allow_login)
 
     def _helper_status(self) -> dict:
         try:
@@ -258,8 +232,6 @@ class HostService:
         return {
             "supported": self.login_supported(),
             "greeter": bool(greeter),
-            "hasPassword": bool(status.get("hasPassword")),
-            "passkeys": self.passkeys.count(),
             "attemptsLeft": self.attempts.left(),
         }
 
@@ -271,8 +243,8 @@ class HostService:
             }
         return None
 
-    def _login_result(self, reply: dict, offer: bool = False) -> tuple[int, dict]:
-        """Turn one helper reply into an HTTP answer. Shared by both paths."""
+    def _login_result(self, reply: dict) -> tuple[int, dict]:
+        """Turn one helper reply into an HTTP answer."""
         code = reply.get("code")
         if reply.get("ok"):
             self.attempts.reset()
@@ -280,8 +252,6 @@ class HostService:
             return 200, {
                 "ok": True,
                 "loggedIn": True,
-                "offerPasskey": bool(offer),
-                "savedPassword": bool(reply.get("savedPassword")),
                 "timestamp": _now(),
             }
         if code == "bad-password":
@@ -293,21 +263,10 @@ class HostService:
                 "code": "bad-password",
                 "attemptsLeft": left,
             }
-        if code == "stale-password":
-            log.warning("the stored password is out of date; the store is now empty")
-            return 409, {
-                "error": "the saved password is out of date",
-                "code": "stale-password",
-            }
         if code == "no-greeter":
             return 409, {
                 "error": "the laptop is not at the login screen",
                 "code": "no-greeter",
-            }
-        if code == "no-password":
-            return 409, {
-                "error": "type the password once to use the passkey",
-                "code": "no-password",
             }
         if code == "timeout":
             return 504, {
@@ -322,7 +281,7 @@ class HostService:
     # Answers that mean the login definitely did not happen. Any other answer,
     # or none at all, is checked against the real session before it counts as a
     # failure: the greeter may log in and still say nothing useful.
-    LOGIN_REFUSALS = ("bad-password", "stale-password", "no-password", "no-greeter")
+    LOGIN_REFUSALS = ("bad-password", "no-greeter")
 
     def _session_running(self) -> bool:
         """True when this user has a desktop session right now."""
@@ -335,217 +294,39 @@ class HostService:
             return not greeter
         return self._session() not in ("none", "unknown")
 
-    def _after_a_silent_helper(self, offer: bool) -> tuple[int, dict] | None:
+    def _after_a_silent_helper(self) -> tuple[int, dict] | None:
         """The helper said nothing useful. Look at the session before failing."""
         if not self._session_running():
             return None
         log.warning("remote login: the helper gave no clear answer, but the session is up")
-        return self._login_result({"ok": True}, offer=offer)
+        return self._login_result({"ok": True})
 
     def login(self, payload: dict) -> tuple[int, dict]:
         blocked = self._login_blocked()
         if blocked:
             return blocked
         password = payload.get("password")
-        if password is not None and not isinstance(password, str):
-            return 400, {"error": "the password must be text", "code": "invalid"}
+        if not isinstance(password, str) or not password:
+            return 400, {"error": "the password is missing", "code": "invalid"}
         if not self.attempts.allow():
             return 429, {
                 "error": "too many wrong passwords, wait a few minutes",
                 "code": "rate-limited",
             }
-        offer = password is not None and self.passkeys.count() == 0 and self._passkey_server() is not None
         try:
             reply = self.login_helper.login(password)
         except login_module.LoginError as exc:
-            recovered = self._after_a_silent_helper(offer)
+            recovered = self._after_a_silent_helper()
             if recovered is not None:
                 return recovered
             return 503, {"error": str(exc), "code": exc.code}
         if not reply.get("ok"):
             log.warning("remote login: the helper answered %r", reply.get("code"))
             if reply.get("code") not in self.LOGIN_REFUSALS:
-                recovered = self._after_a_silent_helper(offer)
+                recovered = self._after_a_silent_helper()
                 if recovered is not None:
                     return recovered
-        return self._login_result(reply, offer=offer)
-
-    def passkey_options(self) -> tuple[int, dict]:
-        blocked = self._login_blocked()
-        if blocked:
-            return blocked
-        server = self._passkey_server()
-        if server is None:
-            return 409, {
-                "error": "passkeys are not set up on this laptop",
-                "code": "passkey-unavailable",
-            }
-        records = self.passkeys.load()
-        if not records:
-            return 409, {
-                "error": "no passkey is set up on this laptop",
-                "code": "passkey-unavailable",
-            }
-        status = self._helper_status()
-        if status and not status.get("hasPassword"):
-            return 409, {
-                "error": "type the password once to use the passkey",
-                "code": "no-password",
-            }
-        try:
-            credentials = [passkey.credential_from_record(record) for record in records]
-            options, state = passkey.request_options(server, credentials)
-        except passkey.PasskeyError as exc:
-            return 409, {"error": str(exc), "code": "passkey-unavailable"}
-        challenge = passkey.challenge_of(options)
-        self.states.put(challenge, state)
-        return 200, {**options, "challenge": challenge}
-
-    def passkey_login(self, payload: dict) -> tuple[int, dict]:
-        blocked = self._login_blocked()
-        if blocked:
-            return blocked
-        server = self._passkey_server()
-        if server is None:
-            return 409, {
-                "error": "passkeys are not set up on this laptop",
-                "code": "passkey-unavailable",
-            }
-        challenge = payload.get("challenge")
-        if not isinstance(challenge, str) or not challenge:
-            return 400, {"error": "the challenge is missing", "code": "invalid"}
-        state = self.states.take(challenge)
-        if state is None:
-            return 401, {
-                "error": "the passkey answer was too old, or already used",
-                "code": "passkey-failed",
-            }
-        record = self.passkeys.find(str(payload.get("id") or ""))
-        if record is None:
-            return 401, {
-                "error": "this passkey is not set up on the laptop",
-                "code": "passkey-failed",
-            }
-        try:
-            credential = passkey.credential_from_record(record)
-            count = passkey.finish_assertion(
-                server, state, [credential], payload, int(record.get("signCount") or 0)
-            )
-        except passkey.PasskeyError as exc:
-            log.warning("passkey login failed: %s", exc)
-            return 401, {
-                "error": "the passkey did not check out",
-                "code": "passkey-failed",
-            }
-        except Exception:  # pragma: no cover - defensive
-            log.warning("passkey login failed: the answer could not be read")
-            return 401, {
-                "error": "the passkey did not check out",
-                "code": "passkey-failed",
-            }
-        self.passkeys.update(record["credentialId"], count)
-        try:
-            reply = self.login_helper.login()
-        except login_module.LoginError as exc:
-            recovered = self._after_a_silent_helper(False)
-            if recovered is not None:
-                return recovered
-            return 503, {"error": str(exc), "code": exc.code}
-        if not reply.get("ok") and reply.get("code") not in self.LOGIN_REFUSALS:
-            log.warning("remote login: the helper answered %r", reply.get("code"))
-            recovered = self._after_a_silent_helper(False)
-            if recovered is not None:
-                return recovered
         return self._login_result(reply)
-
-    def _user_id(self) -> bytes:
-        name = getpass.getuser()
-        return hashlib.sha256(f"latch:{name}".encode()).digest()[:16]
-
-    def passkey_register_options(self, payload: dict) -> tuple[int, dict]:
-        blocked = self._login_blocked()
-        if blocked:
-            return blocked
-        server = self._passkey_server()
-        if server is None:
-            return 409, {
-                "error": "passkeys are not set up on this laptop",
-                "code": "passkey-unavailable",
-            }
-        password = payload.get("password")
-        if not isinstance(password, str) or not password:
-            return 400, {"error": "the password is missing", "code": "invalid"}
-        try:
-            reply = self.login_helper.set_password(password)
-        except login_module.LoginError as exc:
-            return 503, {"error": str(exc), "code": exc.code}
-        if not reply.get("ok"):
-            if reply.get("code") == "bad-password":
-                self.attempts.fail()
-                return 401, {"error": "the password was wrong", "code": "bad-password"}
-            return 503, {
-                "error": "the login helper could not save the password",
-                "code": "login-unavailable",
-            }
-        self.attempts.reset()
-        try:
-            options, state = passkey.creation_options(
-                server, self._user_id(), getpass.getuser(), "Latch laptop login"
-            )
-        except passkey.PasskeyError as exc:
-            return 503, {"error": str(exc), "code": "passkey-unavailable"}
-        existing = [
-            {"type": "public-key", "id": record["credentialId"]}
-            for record in self.passkeys.load()
-            if record.get("credentialId")
-        ]
-        if existing:
-            options["excludeCredentials"] = existing
-        challenge = passkey.challenge_of(options)
-        self.states.put(challenge, state)
-        return 200, {**options, "challenge": challenge}
-
-    def passkey_register(self, payload: dict) -> tuple[int, dict]:
-        blocked = self._login_blocked()
-        if blocked:
-            return blocked
-        server = self._passkey_server()
-        if server is None:
-            return 409, {
-                "error": "passkeys are not set up on this laptop",
-                "code": "passkey-unavailable",
-            }
-        challenge = payload.get("challenge")
-        if not isinstance(challenge, str) or not challenge:
-            return 400, {"error": "the challenge is missing", "code": "invalid"}
-        state = self.states.take(challenge)
-        if state is None:
-            return 401, {
-                "error": "the passkey answer was too old, or already used",
-                "code": "passkey-failed",
-            }
-        try:
-            record = passkey.finish_registration(server, state, payload)
-        except passkey.PasskeyError as exc:
-            log.warning("passkey registration failed: %s", exc)
-            return 401, {"error": "the passkey did not check out", "code": "passkey-failed"}
-        except Exception:  # pragma: no cover - defensive
-            log.warning("passkey registration failed: the answer could not be read")
-            return 401, {"error": "the passkey did not check out", "code": "passkey-failed"}
-        record["createdAt"] = _now()
-        record["rpId"] = self.rp_id
-        count = self.passkeys.add(record)
-        log.warning("a passkey was added for this laptop")
-        return 200, {"ok": True, "passkeys": count}
-
-    def passkey_remove(self) -> tuple[int, dict]:
-        blocked = self._login_blocked()
-        if blocked:
-            return blocked
-        removed = self.passkeys.clear()
-        if removed:
-            log.warning("the laptop's passkeys were removed")
-        return 200, {"ok": True, "removed": removed}
 
     def time(self) -> tuple[int, dict]:
         missing = self._no_session()
@@ -750,17 +531,7 @@ class LatchHandler(BaseHTTPRequestHandler):
             if self._require_auth():
                 self._send(*self.service.shutdown(force))
             return
-        if path == "/login/passkey/options":
-            if self._require_auth():
-                self._send(*self.service.passkey_options())
-            return
-        if path in (
-            "/login",
-            "/login/passkey",
-            "/login/passkey/register/options",
-            "/login/passkey/register",
-            "/login/passkey/remove",
-        ):
+        if path == "/login":
             if not self._require_auth():
                 return
             if len(body) > 8 * 1024:
@@ -774,16 +545,7 @@ class LatchHandler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 self._send(400, {"error": "the body must be an object", "code": "invalid"})
                 return
-            if path == "/login":
-                self._send(*self.service.login(payload))
-            elif path == "/login/passkey":
-                self._send(*self.service.passkey_login(payload))
-            elif path == "/login/passkey/register/options":
-                self._send(*self.service.passkey_register_options(payload))
-            elif path == "/login/passkey/remove":
-                self._send(*self.service.passkey_remove())
-            else:
-                self._send(*self.service.passkey_register(payload))
+            self._send(*self.service.login(payload))
             return
         if path in ("/tuning", "/media", "/schedule", "/schedule/cancel"):
             if not self._require_auth():

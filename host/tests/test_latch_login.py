@@ -15,14 +15,11 @@ SPEC.loader.exec_module(latch_login)
 
 
 class FakeDeps:
-    def __init__(self, password="right", correct="right", session="none"):
-        self.stored = password
+    def __init__(self, correct="right", session="none"):
         self.correct = correct
         self.current = session
         self.typed = []
         self.cleared = []
-        self.saved = []
-        self.forgot = 0
         self.session_after = "x11"
 
     def session(self):
@@ -38,18 +35,6 @@ class FakeDeps:
     def clear(self, length):
         self.cleared.append(length)
 
-    def read(self):
-        return self.stored
-
-    def write(self, password):
-        self.saved.append(password)
-        self.stored = password
-        return True
-
-    def forget(self):
-        self.forgot += 1
-        self.stored = None
-
     checkable = True
 
     def check(self, password):
@@ -63,46 +48,61 @@ def deps(**kwargs):
 
 
 def login(password, d):
-    body = {"action": "login"}
-    if password is not None:
-        body["password"] = password
-    return latch_login.handle(body, d)
+    return latch_login.handle({"action": "login", "password": password}, d)
 
 
-def test_status_reports_greeter_and_store():
-    d = deps(password="right")
+def test_status_reports_the_greeter():
+    d = deps()
 
     reply = latch_login.handle({"action": "status"}, d)
 
-    assert reply == {"ok": True, "greeter": True, "hasPassword": True, "sessionType": "none"}
+    assert reply == {"ok": True, "greeter": True, "sessionType": "none"}
 
 
-def test_status_reports_a_missing_store():
-    d = deps(password=None)
+def test_status_with_a_session_reports_no_greeter():
+    d = deps(session="x11")
 
     reply = latch_login.handle({"action": "status"}, d)
 
-    assert reply["hasPassword"] is False
+    assert reply["greeter"] is False
 
 
-def test_login_uses_the_stored_password():
-    d = deps(password="secret")
+def test_a_right_password_logs_in():
+    d = deps()
 
-    reply = login(None, d)
+    reply = login("right", d)
 
     assert reply["ok"] is True
-    assert d.typed == ["secret"]
-    assert d.saved == []
+    assert d.typed == ["right"]
 
 
-def test_login_with_a_wrong_password_types_nothing():
-    d = deps(password="old")
-    d.type_it = lambda password: (_ for _ in ()).throw(RuntimeError("no display"))
+def test_a_wrong_password_is_refused():
+    d = deps()
+    d.session_after = "none"
 
-    reply = login(None, d)
+    reply = login("wrong", d)
+
+    assert reply["code"] == "bad-password"
+    assert d.cleared == [5]
+
+
+def test_a_timeout_with_a_right_password_keeps_no_blame():
+    d = deps()
+    d.session_after = "none"
+
+    reply = login("right", d)
 
     assert reply["code"] == "timeout"
-    assert d.forgot == 0
+
+
+def test_an_unknown_hash_never_counts_as_a_wrong_password():
+    d = deps()
+    d.checkable = False
+    d.session_after = "none"
+
+    reply = login("right", d)
+
+    assert reply["code"] == "timeout"
 
 
 def test_login_refuses_without_a_greeter():
@@ -114,85 +114,10 @@ def test_login_refuses_without_a_greeter():
     assert d.typed == []
 
 
-def test_login_clears_the_field_after_a_timeout():
-    d = deps(password="right")
-    d.session_after = "none"
-
-    reply = login("right", d)
-
-    assert reply["code"] == "timeout"
-    assert d.cleared == [5]
-
-
-def test_stored_password_rejected_by_the_account_is_stale():
-    d = deps(password="old", correct="new")
-    d.session_after = "none"
-
-    reply = login(None, d)
-
-    assert reply["code"] == "stale-password"
-    assert d.forgot == 1
-    assert d.cleared == [3]
-
-
-def test_stored_password_still_right_keeps_the_store():
-    d = deps(password="right", correct="right")
-    d.session_after = "none"
-
-    reply = login(None, d)
-
-    assert reply["code"] == "timeout"
-    assert d.forgot == 0
-
-
-def test_an_unknown_hash_keeps_the_store():
-    d = deps(password="right")
-    d.checkable = False
-    d.session_after = "none"
-
-    reply = login(None, d)
-
-    assert reply["code"] == "timeout"
-    assert d.forgot == 0
-
-
-def test_set_password_without_a_checkable_hash_is_not_ready():
-    d = deps()
-    d.checkable = False
-
-    reply = latch_login.handle({"action": "set-password", "password": "right"}, d)
+def test_a_login_without_a_password_is_refused():
+    reply = latch_login.handle({"action": "login"}, deps())
 
     assert reply["code"] == "not-ready"
-    assert d.saved == []
-
-
-def test_typed_password_is_saved_only_after_the_session():
-    d = deps(password=None, correct="new")
-
-    reply = login("new", d)
-
-    assert reply["ok"] is True
-    assert d.saved == ["new"]
-    assert reply["savedPassword"] is True
-
-
-def test_typed_password_that_fails_the_greeter_is_not_saved():
-    d = deps(password=None, correct="new")
-    d.session_after = "none"
-
-    reply = login("new", d)
-
-    assert reply["code"] == "timeout"
-    assert d.saved == []
-
-
-def test_set_password_checks_the_account_first():
-    d = deps(correct="right")
-
-    reply = latch_login.handle({"action": "set-password", "password": "wrong"}, d)
-
-    assert reply["code"] == "bad-password"
-    assert d.saved == []
 
 
 def test_password_with_a_newline_is_rejected():
@@ -204,17 +129,15 @@ def test_password_with_a_newline_is_rejected():
     assert d.typed == []
 
 
-def test_forget_password_clears_the_store():
-    d = deps(password="right")
-
-    reply = latch_login.handle({"action": "forget-password"}, d)
-
-    assert reply == {"ok": True}
-    assert d.forgot == 1
-
-
 def test_unknown_action_returns_not_ready():
     assert latch_login.handle({"action": "nope"}, deps())["code"] == "not-ready"
+
+
+def test_the_old_password_store_actions_are_gone():
+    assert latch_login.handle({"action": "set-password", "password": "x"}, deps())["code"] == (
+        "not-ready"
+    )
+    assert latch_login.handle({"action": "forget-password"}, deps())["code"] == "not-ready"
 
 
 def test_bad_json_returns_not_ready():

@@ -7,7 +7,7 @@ Type=simple
 ExecStart=/usr/bin/python3 /usr/lib/latch/host/latch-login.py
 StandardInput=socket
 StandardOutput=socket
-# Root, because /etc/shadow, the credential store and the greeter need it.
+# Root, because /etc/shadow and the greeter need it.
 User=root
 Group=root
 Environment=LATCH_LOGIN_USER=aljayz
@@ -15,9 +15,6 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-# /var/lib/systemd holds the host key for systemd-creds. It is created on the
-# first encrypt, so this service must be able to write there.
-ReadWritePaths=/var/lib/latch-login /var/lib/systemd
 # stderr inherits the connection socket by default, and a warning glued to the
 # JSON reply would make the answer unreadable. Keep it in the journal.
 StandardError=journal

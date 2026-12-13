@@ -1,11 +1,9 @@
 """The daemon side of the login.
 
-Four small pieces, kept free of sockets to the outside and easy to test:
+Two small pieces, kept free of sockets to the outside and easy to test:
 
 - `Helper` talks to the root helper's Unix socket.
 - `Attempts` caps how often a typed password can fail.
-- `States` holds one pending passkey ceremony, once.
-- `Store` keeps the public passkey records.
 """
 
 from __future__ import annotations
@@ -14,7 +12,6 @@ import json
 import os
 import socket
 import time
-from pathlib import Path
 from typing import Callable
 
 SOCKET_PATH = os.environ.get("LATCH_LOGIN_SOCKET", "/run/latch-login/sock")
@@ -68,17 +65,8 @@ class Helper:
     def status(self) -> dict:
         return self.call({"action": "status"})
 
-    def login(self, password: str | None = None) -> dict:
-        body: dict = {"action": "login"}
-        if password is not None:
-            body["password"] = password
-        return self.call(body)
-
-    def set_password(self, password: str) -> dict:
-        return self.call({"action": "set-password", "password": password})
-
-    def forget_password(self) -> dict:
-        return self.call({"action": "forget-password"})
+    def login(self, password: str) -> dict:
+        return self.call({"action": "login", "password": password})
 
 
 class Attempts:
@@ -112,95 +100,3 @@ class Attempts:
 
     def left(self) -> int:
         return max(0, self.limit - len(self._recent()))
-
-
-class States:
-    """One pending passkey ceremony per challenge, used once, 5 minutes."""
-
-    def __init__(
-        self,
-        ttl: float = 300.0,
-        limit: int = 8,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self.ttl = ttl
-        self.limit = limit
-        self.clock = clock
-        self.items: dict[str, tuple[float, object]] = {}
-
-    def _prune(self) -> None:
-        now = self.clock()
-        for key in [key for key, (expires, _) in self.items.items() if expires <= now]:
-            del self.items[key]
-
-    def put(self, challenge: str, state: object) -> None:
-        self._prune()
-        while len(self.items) >= self.limit:
-            oldest = next(iter(self.items))
-            del self.items[oldest]
-        self.items[challenge] = (self.clock() + self.ttl, state)
-
-    def take(self, challenge: str) -> object | None:
-        self._prune()
-        entry = self.items.pop(challenge, None)
-        return entry[1] if entry else None
-
-    def size(self) -> int:
-        self._prune()
-        return len(self.items)
-
-
-class Store:
-    """The passkey records: credential data, sign count, when it was made."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-
-    def load(self) -> list[dict]:
-        try:
-            data = json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            return []
-        records = data.get("passkeys") if isinstance(data, dict) else None
-        if not isinstance(records, list):
-            return []
-        return [record for record in records if isinstance(record, dict)]
-
-    def _save(self, records: list[dict]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"passkeys": records}, indent=1))
-        tmp.chmod(0o600)
-        tmp.replace(self.path)
-
-    def add(self, record: dict) -> int:
-        records = self.load()
-        records.append(record)
-        self._save(records)
-        return len(records)
-
-    def count(self) -> int:
-        return len(self.load())
-
-    def update(self, credential_id: str, sign_count: int) -> None:
-        records = self.load()
-        for record in records:
-            if record.get("credentialId") == credential_id:
-                record["signCount"] = sign_count
-        self._save(records)
-
-    def find(self, credential_id: str) -> dict | None:
-        for record in self.load():
-            if record.get("credentialId") == credential_id:
-                return record
-        return None
-
-    def clear(self) -> int:
-        records = self.load()
-        if not records:
-            return 0
-        try:
-            self.path.unlink()
-        except OSError:
-            self._save([])
-        return len(records)

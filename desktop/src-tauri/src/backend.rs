@@ -19,13 +19,12 @@ use crate::model::{OptionalTool, Snapshot, State, Update};
 
 const GITHUB_LATEST: &str = "https://api.github.com/repos/Aljayz/latch/releases/latest";
 const CHECK_SECONDS: u64 = 24 * 60 * 60;
-const HOST_FILES: [&str; 11] = [
+const HOST_FILES: [&str; 10] = [
     "app.py",
     "battery.py",
     "latch-login.py",
     "login.py",
     "media.py",
-    "passkey.py",
     "power.py",
     "schedule.py",
     "screensaver.py",
@@ -577,23 +576,6 @@ fn copy_host_files() -> Result<(), String> {
     for name in HOST_FILES {
         fs::copy(source.join(name), dest.join(name))
             .map_err(|err| format!("A file could not be saved: {name}: {err}"))?;
-    }
-    // The vendored WebAuthn package, which passkey.py loads.
-    copy_tree(&source.join("vendor"), &dest.join("vendor"))?;
-    Ok(())
-}
-
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
-    fs::create_dir_all(to).map_err(|err| format!("A folder could not be saved: {err}"))?;
-    for entry in fs::read_dir(from).map_err(|err| format!("A folder could not be read: {err}"))? {
-        let entry = entry.map_err(|err| format!("A folder could not be read: {err}"))?;
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), &target)
-                .map_err(|err| format!("A file could not be saved: {err}"))?;
-        }
     }
     Ok(())
 }

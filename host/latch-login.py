@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """The root side of the Latch login.
 
-One JSON request on the socket, one JSON reply, then exit. It owns the three
+One JSON request on the socket, one JSON reply, then exit. It owns the two
 things the daemon cannot do as your user:
 
 1. Check the Linux password against `/etc/shadow`.
-2. Keep the password in `systemd-creds`, bound to this machine.
-3. Type it into the LightDM greeter with `xdotool`, then wait for the session.
+2. Type it into the LightDM greeter with `xdotool`, then wait for the session.
 
-The password never goes in `argv`, a log line, or a reply.
+Nothing is kept after the request: the password never goes in `argv`, a log
+line, or a reply, and the laptop never stores it.
 
 Built as a socket-activated template: `latch-login.socket` hands one connection
 to `latch-login@.service`, so no root process waits around.
@@ -30,7 +30,6 @@ from typing import Callable
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 USER = os.environ.get("LATCH_LOGIN_USER", "aljayz")
-STORE = Path(os.environ.get("LATCH_LOGIN_STORE", "/var/lib/latch-login/password.cred"))
 DISPLAY = os.environ.get("LATCH_LOGIN_DISPLAY", ":0")
 XAUTHORITY = os.environ.get("LATCH_LOGIN_XAUTHORITY", "/run/lightdm/root/:0")
 XDOTOOL = os.environ.get("LATCH_LOGIN_XDOTOOL", "xdotool")
@@ -177,47 +176,6 @@ def wait_for_session(timeout: float = WAIT_SECONDS) -> bool:
     return False
 
 
-def read_password() -> str | None:
-    if not STORE.is_file():
-        return None
-    text = run(["systemd-creds", "decrypt", "--name=latch-password", str(STORE), "-"])
-    return text.rstrip("\n") or None
-
-
-def write_password(password: str) -> bool:
-    try:
-        STORE.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(
-            [
-                "systemd-creds",
-                "encrypt",
-                "--name=latch-password",
-                "--with-key=host",
-                "-",
-                str(STORE),
-            ],
-            input=password,
-            text=True,
-            capture_output=True,
-            timeout=TYPE_TIMEOUT,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    if proc.returncode != 0:
-        log.warning("cannot write the password store: %s", proc.stderr.strip())
-        return False
-    STORE.chmod(0o600)
-    return True
-
-
-def clear_password() -> None:
-    try:
-        STORE.unlink()
-    except OSError:
-        pass
-
-
 # --------------------------------------------------------------------------
 # The one request
 # --------------------------------------------------------------------------
@@ -227,9 +185,6 @@ def clear_password() -> None:
 class Deps:
     user: str = USER
     check: Callable[[str], bool | None] = check_password
-    read: Callable[[], str | None] = read_password
-    write: Callable[[str], bool] = write_password
-    forget: Callable[[], None] = clear_password
     session: Callable[[], str] = session_type
     type_it: Callable[[str], None] = type_password
     clear: Callable[[int], None] = clear_field
@@ -241,7 +196,6 @@ def _status(deps: Deps) -> dict:
     return {
         "ok": True,
         "greeter": current == "none",
-        "hasPassword": deps.read() is not None,
         "sessionType": current,
     }
 
@@ -260,39 +214,12 @@ def handle(request: dict, deps: Deps | None = None) -> dict:
         except Exception:  # pragma: no cover - defensive
             return {"ok": False, "code": "not-ready"}
 
-    if action == "forget-password":
-        deps.forget()
-        return {"ok": True}
-
-    if action == "set-password":
-        password = request.get("password")
-        if not valid_password(password):
-            return {"ok": False, "code": "not-ready", "detail": "the password is not usable"}
-        verdict = deps.check(password)
-        if verdict is None:
-            return {
-                "ok": False,
-                "code": "not-ready",
-                "detail": "this password hash cannot be checked",
-            }
-        if verdict is False:
-            return {"ok": False, "code": "bad-password"}
-        if not deps.write(password):
-            return {"ok": False, "code": "not-ready", "detail": "the store refused the password"}
-        return {"ok": True, "hasPassword": True}
-
     if action != "login":
         return {"ok": False, "code": "not-ready", "detail": "unknown action"}
 
-    typed = "password" in request
-    if typed:
-        password = request.get("password")
-        if not valid_password(password):
-            return {"ok": False, "code": "not-ready", "detail": "the password is not usable"}
-    else:
-        password = deps.read()
-        if not password:
-            return {"ok": False, "code": "no-password"}
+    password = request.get("password")
+    if not valid_password(password):
+        return {"ok": False, "code": "not-ready", "detail": "the password is not usable"}
 
     try:
         current = deps.session()
@@ -308,14 +235,7 @@ def handle(request: dict, deps: Deps | None = None) -> dict:
         return {"ok": False, "code": "timeout", "detail": "the keys were not sent"}
 
     if deps.wait():
-        # A typed password is saved only now, so a typo is never stored.
-        saved = deps.write(password) if typed else False
-        return {
-            "ok": True,
-            "typed": True,
-            "sessionType": deps.session(),
-            "savedPassword": bool(saved),
-        }
+        return {"ok": True, "typed": True, "sessionType": deps.session()}
 
     deps.clear(len(password.encode()))
     # The greeter said no. Ask the password itself which side failed.
@@ -323,9 +243,6 @@ def handle(request: dict, deps: Deps | None = None) -> dict:
     if verdict is not False:
         # Right, or not checkable: either way the password is not the problem.
         return {"ok": False, "code": "timeout", "detail": "the greeter did not answer"}
-    if not typed:
-        deps.forget()
-        return {"ok": False, "code": "stale-password"}
     return {"ok": False, "code": "bad-password"}
 
 
