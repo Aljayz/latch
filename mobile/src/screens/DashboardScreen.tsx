@@ -77,9 +77,11 @@ function formatTime(date: Date | null): string {
 type Props = {
   config: HostConfig;
   onOpenSettings: () => void;
+  /** The saved phone login changed, so the lock gate must read it again. */
+  onPhoneLoginChange?: () => void;
 };
 
-export function DashboardScreen({ config, onOpenSettings }: Props) {
+export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: Props) {
   const tailnet = useTailnetStatus(config);
   // The node is separate from the host: it can be off while a host is saved.
   const [node] = useNodeStatus(5000);
@@ -527,6 +529,8 @@ export function DashboardScreen({ config, onOpenSettings }: Props) {
         onClose={() => setLoginOpen(false)}
         onLoggedIn={() => {
           setLoginOpen(false);
+          // The sheet may have saved the password for phone unlock.
+          onPhoneLoginChange?.();
           void refresh();
         }}
       />

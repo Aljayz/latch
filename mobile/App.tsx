@@ -21,6 +21,7 @@ import { TailnetSignInScreen } from './src/screens/TailnetSignInScreen';
 import { TokenScreen } from './src/screens/TokenScreen';
 import { TuningScreen } from './src/screens/TuningScreen';
 import { loadHostConfig } from './src/storage/credentials';
+import { loadPhoneKey } from './src/storage/phoneKey';
 import type { BoreasCapability, HostConfig } from './src/types';
 import { PACKAGE_NAME } from './src/update/channel';
 import { downloadAndInstall, openInstallSettings } from './src/update/updater';
@@ -50,6 +51,9 @@ export default function App() {
   // the dashboard. Settings is only ever pushed, never a root.
   const [routes, setRoutes] = useState<Route[]>([]);
   const [ready, setReady] = useState(false);
+  // The lock gate belongs to a saved phone login. A phone that never saved one
+  // was never set up, so it stays unlocked and gets no system prompt.
+  const [hasPhoneLogin, setHasPhoneLogin] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   // The host names its own tuning capability. Null means it has not said yet.
   const [boreas, setBoreas] = useState<BoreasCapability | null>(null);
@@ -64,7 +68,11 @@ export default function App() {
   // node is connected. A build without the node, like Expo Go, skips it.
   const [node] = useNodeStatus(2500);
   const tailnetSupported = isTailnetAvailable();
-  const tailnetReady = !tailnetSupported || node.state === 'connected';
+  // A saved Tailscale sign-in is enough to use the app. A node that the person
+  // turned off stays off: only a sign-out returns to the sign-in screen, and
+  // nothing turns the node back on by itself.
+  const tailnetReady =
+    !tailnetSupported || node.signedIn || node.state === 'connected';
 
   const appState = useRef<AppStateStatus>(AppState.currentState);
   const backgroundAt = useRef<number | null>(null);
@@ -79,16 +87,55 @@ export default function App() {
   unlockedRef.current = unlocked;
   const gateRef = useRef(tailnetReady);
   gateRef.current = tailnetReady;
+  const phoneLoginRef = useRef(hasPhoneLogin);
+  phoneLoginRef.current = hasPhoneLogin;
 
-  // One look at GitHub a day, and only once the app is open and unlocked.
-  const update = useUpdateCheck({ enabled: ready && unlocked });
+  // One look at GitHub a day, and only once the app is open, past the lock
+  // gate and past the tailnet gate.
+  const update = useUpdateCheck({
+    enabled: ready && (unlocked || !hasPhoneLogin) && tailnetReady,
+  });
 
+  // Always start at the machine list: pick the host, then type its token. The
+  // saved phone login decides whether the lock gate runs at all.
   useEffect(() => {
-    // Always start at the machine list: pick the host, then type its token.
+    let active = true;
     loadHostConfig()
-      .then((saved) => setConfig(saved))
+      .then((saved) => {
+        if (active) {
+          setConfig(saved);
+        }
+      })
       .catch(() => undefined)
-      .finally(() => setReady(true));
+      .finally(() => {
+        if (active) {
+          setReady(true);
+        }
+      });
+    loadPhoneKey()
+      .then((key) => {
+        if (!active) {
+          return;
+        }
+        setHasPhoneLogin(key !== null);
+        // No saved login means no lock gate: the phone prompt would be noise.
+        setUnlocked(key === null);
+      })
+      .catch(() => {
+        if (active) {
+          setUnlocked(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  /** Re-read the saved phone login, after a login or a resume. */
+  const readPhoneLogin = useCallback(() => {
+    loadPhoneKey()
+      .then((key) => setHasPhoneLogin(key !== null))
+      .catch(() => undefined);
   }, []);
 
   // System Back pops one screen. At the root it does nothing, so Android
@@ -183,6 +230,10 @@ export default function App() {
       if (next === 'background') {
         backgroundAt.current = Date.now();
         clearLockTimer();
+        // No saved phone login: nothing to lock, and no prompt to raise.
+        if (!phoneLoginRef.current) {
+          return;
+        }
         // A JS timer can pause in the background, so the resume check below also runs.
         lockTimer.current = setTimeout(() => setUnlocked(false), BACKGROUND_LOCK_MS);
         return;
@@ -192,7 +243,9 @@ export default function App() {
         const away = backgroundAt.current ? Date.now() - backgroundAt.current : 0;
         backgroundAt.current = null;
         clearLockTimer();
-        if (away >= BACKGROUND_LOCK_MS) {
+        // A login may have been saved while the app was away.
+        readPhoneLogin();
+        if (away >= BACKGROUND_LOCK_MS && phoneLoginRef.current) {
           setUnlocked(false);
         }
       }
@@ -202,7 +255,7 @@ export default function App() {
       clearLockTimer();
       subscription.remove();
     };
-  }, []);
+  }, [readPhoneLogin]);
 
   // Ask the handshake for the Boreas state. The tab stays hidden until the
   // host says its hardware and install can take a tuning command.
@@ -248,7 +301,7 @@ export default function App() {
         </View>
       );
     }
-    if (!unlocked) {
+    if (!unlocked && hasPhoneLogin) {
       return <LockGate onUnlocked={() => setUnlocked(true)} />;
     }
     if (!tailnetReady) {
@@ -296,6 +349,7 @@ export default function App() {
             setRoutes([]);
             setBoreas(null);
           }}
+          onPhoneLoginChange={readPhoneLogin}
           onCancel={paired ? pop : undefined}
           onUnpaired={() => {
             setConfig(null);
@@ -316,7 +370,11 @@ export default function App() {
         {route === 'tuning' ? (
           <TuningScreen config={config} />
         ) : (
-          <DashboardScreen config={config} onOpenSettings={() => push('settings')} />
+          <DashboardScreen
+            config={config}
+            onOpenSettings={() => push('settings')}
+            onPhoneLoginChange={readPhoneLogin}
+          />
         )}
         <BottomNav
           active={route === 'tuning' ? 'tuning' : 'dashboard'}
@@ -329,7 +387,7 @@ export default function App() {
 
   const needsBottomEdge =
     !ready ||
-    !unlocked ||
+    (!unlocked && hasPhoneLogin) ||
     !tailnetReady ||
     !config ||
     // Settings pads itself, so it keeps the real bottom inset for its sheets.

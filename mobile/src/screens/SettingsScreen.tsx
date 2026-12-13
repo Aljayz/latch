@@ -70,6 +70,8 @@ type Props = {
   onCheckForUpdates?: () => void;
   checkingForUpdates?: boolean;
   updateNote?: string | null;
+  /** The saved phone login changed, so the lock gate must read it again. */
+  onPhoneLoginChange?: () => void;
 };
 
 /**
@@ -87,6 +89,7 @@ export function SettingsScreen({
   onCheckForUpdates,
   checkingForUpdates = false,
   updateNote,
+  onPhoneLoginChange,
 }: Props) {
   const insets = useSafeAreaInsets();
 
@@ -188,6 +191,8 @@ export function SettingsScreen({
             try {
               await clearPhoneKey();
               setHasSavedLogin(false);
+              // The gate in App.tsx reads the saved login, so tell it now.
+              onPhoneLoginChange?.();
               setNotice('Saved login removed from this phone.');
             } catch {
               setError('This phone could not remove the saved login.');
