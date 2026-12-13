@@ -308,11 +308,11 @@ default on).
 
 ### App
 
-- `app/src/api/hostClient.ts`: `fetchStatus` result gains `login`; new calls
+- `mobile/src/api/hostClient.ts`: `fetchStatus` result gains `login`; new calls
   `loginWithPassword`, `passkeyLoginOptions`, `passkeyLogin`,
   `passkeyRegisterOptions`, `passkeyRegister`, `removePasskeys`; new error codes.
-- `app/src/passkey/config.ts`: `RP_ID = 'aljayz.github.io'`, `RP_NAME = 'Latch'`.
-- `app/src/components/LoginSheet.tsx`: the sheet behind the new button.
+- `mobile/src/passkey/config.ts`: `RP_ID = 'aljayz.github.io'`, `RP_NAME = 'Latch'`.
+- `mobile/src/components/LoginSheet.tsx`: the sheet behind the new button.
   **Lock screen** and **Unlock screen** stay exactly where they are, and a
   **Log in** button sits beside them in the same action area. It is enabled only
   when `login.greeter` is true, which is the one time lock and unlock cannot run.
@@ -329,7 +329,7 @@ default on).
     works again."
   - After a password login with `offerPasskey: true`: "Set up a passkey?" with
     **Set up** and **Not now**.
-- `app/src/screens/SettingsScreen.tsx`: "Remove passkey" when one exists, with a
+- `mobile/src/screens/SettingsScreen.tsx`: "Remove passkey" when one exists, with a
   confirmation and the phone lock.
 - The passkey sheet runs through `react-native-passkey`; the exact call shapes
   are read from the installed package types in Task 1 of the plan.

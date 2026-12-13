@@ -178,14 +178,14 @@ we try polkit first.
 - `host/session.py` (new), `host/screensaver.py`, `host/app.py`
 - `host/tests/test_session.py` (new), `test_screensaver.py`, `test_app.py`
 - `host/systemd/latchd-system.service`, `host/polkit/10-latch-power.rules`
-- `app/src/types.ts`, `app/src/screens/DashboardScreen.tsx`
+- `mobile/src/types.ts`, `mobile/src/screens/DashboardScreen.tsx`
 - `host/README.md`, `README.md`
 - System config (needs sudo): the LightDM drop-in, the system unit, polkit rule
 
 ## Verification
 
 1. `cd host && python3 -m pytest -q` passes.
-2. `cd app && npx tsc --noEmit && npx jest` passes.
+2. `cd mobile && npx tsc --noEmit && npx jest` passes.
 3. `sudo systemctl restart lightdm`? No: reboot the laptop. Then, with nobody
    typing:
    - the Cinnamon screen is locked,

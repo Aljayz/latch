@@ -1,15 +1,7 @@
 # Latch host daemon
 
-Python 3 and the standard library, plus one vendored package: `fido2` 2.3.0 in
-`host/vendor/`, which checks passkeys. It needs only the system
-`python3-cryptography`. The daemon binds `127.0.0.1:8765`, so only Tailscale
-Serve can reach it.
-
-To refill the vendored package:
-
-```bash
-python3 -m pip install --target host/vendor -r host/requirements.txt
-```
+Python 3 and the standard library, nothing else. The daemon binds
+`127.0.0.1:8765`, so only Tailscale Serve can reach it.
 
 ## Routes
 
@@ -29,12 +21,7 @@ python3 -m pip install --target host/vendor -r host/requirements.txt
 | GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting     |
 | POST   | `/schedule` | bearer | Queues one, JSON body `action` and `minutes` |
 | POST   | `/schedule/cancel` | bearer | Cancels one by `id`, or all when no id |
-| POST   | `/login` | bearer | Logs in at the greeter with the password; saves it |
-| POST   | `/login/passkey/options` | bearer | Options for a stored passkey |
-| POST   | `/login/passkey` | bearer | One passkey answer and its challenge |
-| POST   | `/login/passkey/register/options` | bearer | Checks the password, then options for a new passkey |
-| POST   | `/login/passkey/register` | bearer | The new passkey and its challenge |
-| POST   | `/login/passkey/remove` | bearer | Removes every passkey on this laptop |
+| POST   | `/login` | bearer | Logs in at the greeter with the password |
 
 ## Login from the phone
 
@@ -44,19 +31,14 @@ request. It is the only part that touches the Linux password. It:
 1. Checks the password against `/etc/shadow`.
 2. Types it into the LightDM greeter with `xdotool`, on display `:0` with the
 greeter's own X cookie, then waits up to 20 s for a session.
-3. Keeps the password in `/var/lib/latch-login/password.cred`, encrypted with
-   `systemd-creds --with-key=host`. Root on this laptop can read it; a copy on
-   another machine cannot be used.
+
+The laptop keeps no copy of the password: nothing is written after the request.
+The phone may keep one, encrypted in the Android Keystore, and reads it only
+after the phone lock.
 
 It refuses to type unless `loginctl` shows no active session, so it cannot send
-keys into a desktop someone is using. A stored password the account no longer
-accepts is deleted after one try, and the app asks for the new one.
-
-`passkey.py` verifies the passkey with `fido2`. The passkey's domain (RP ID) is
-`aljayz.github.io`, a public site that holds only
-`/.well-known/assetlinks.json`. Android fetches that file from Google's
-servers, so it must be public; a tailnet name cannot be used. The signing
-fingerprints in it come from `passkey/assetlinks.json` in this repo.
+keys into a desktop someone is using. A wrong password is typed once, then the
+field is cleared.
 
 ## Media and volume
 
@@ -119,8 +101,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp battery.py screensaver.py session.py bootlock.py power.py tuning.py \
-  media.py schedule.py app.py ~/.local/share/latchd/
+cp battery.py screensaver.py session.py power.py tuning.py \
+  login.py media.py schedule.py app.py ~/.local/share/latchd/
 cp env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
 sed -i "s/replace-with-a-long-random-token/$(openssl rand -hex 32)/" \
@@ -138,24 +120,22 @@ XDG_SESSION_TYPE=x11 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus \
 ### Start at boot, before login
 
 The system unit runs the daemon as your user from boot. It does not depend on
-the desktop session, and it needs no Linger:
+the desktop session, and it needs no Linger.
+
+The login helper runs as root from `/usr/lib/latch/host/latch-login.py`, started
+by its socket once per request:
 
 ```bash
+sudo install -D -m 0755 latch-login.py /usr/lib/latch/host/latch-login.py
 sudo cp systemd/latchd.service /etc/systemd/system/
+sudo cp systemd/latch-login.socket systemd/latch-login@.service \
+  /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now latchd.service
+sudo systemctl enable --now latchd.service latch-login.socket
 ```
 
-Auto-login for LightDM:
-
-```bash
-sudo cp lightdm/50-latch-autologin.conf /etc/lightdm/lightdm.conf.d/
-```
-
-Edit the user name and home path in both files first. After auto-login, the
-daemon locks the screen once per boot (`LATCH_LOCK_AT_LOGIN=1`). The marker is
-`~/.local/state/latchd/boot-id`, so a restart of the daemon does not lock a
-screen that you are using.
+There is no auto-login. The laptop waits at the greeter, and you log in from
+the phone. Edit the user name and the home path in the unit files first.
 
 `session.py` finds the session with `loginctl` and caches it for 2 seconds.
 Lock and unlock ask logind first and Cinnamon second. The lock state is read

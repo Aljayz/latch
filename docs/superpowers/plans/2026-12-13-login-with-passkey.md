@@ -42,12 +42,12 @@
 
 **Files:**
 - Create: `passkey/assetlinks.json`
-- Create: `app/src/passkey/config.ts`
-- Modify: `app/package.json`
+- Create: `mobile/src/passkey/config.ts`
+- Modify: `mobile/package.json`
 - Test: none (checks are commands)
 
 **Interfaces:**
-- Produces: `app/src/passkey/config.ts` exporting `RP_ID = 'aljayz.github.io'` and `RP_NAME = 'Latch'`.
+- Produces: `mobile/src/passkey/config.ts` exporting `RP_ID = 'aljayz.github.io'` and `RP_NAME = 'Latch'`.
 - Produces: the installed `react-native-passkey` API, recorded in this task.
 
 - [ ] **Step 1: Write `passkey/assetlinks.json`** with both fingerprints, in the order release, then debug:
@@ -78,11 +78,11 @@ Expected: `200 application/json`
 Run: `curl -s 'https://digitalassetlinks.googleapis.com/v1/assetlinks:check?source.web.site=https://aljayz.github.io&relation=delegate_permission/common.get_login_creds&target.android_app.package_name=com.aljayz.latch&target.android_app.certificate.sha256_fingerprint=DD:53:21:11:9D:7B:BF:6B:BA:5B:78:BC:42:81:1D:DB:19:F4:7C:25:B3:53:5F:D2:1C:F1:AD:4F:84:FD:A6:DA'`
 Expected: `"linked": true`
 
-- [ ] **Step 4: Install the library.** `cd app && npx expo install react-native-passkey`. Then read `app/node_modules/react-native-passkey/lib/typescript/*.d.ts` and write down the exact request and reply field names for `create` and `get` in `docs/superpowers/plans/2026-12-13-login-with-passkey.md` (append a short "Library API" note). Later tasks use those names, not guesses.
+- [ ] **Step 4: Install the library.** `cd mobile && npx expo install react-native-passkey`. Then read `mobile/node_modules/react-native-passkey/lib/typescript/*.d.ts` and write down the exact request and reply field names for `create` and `get` in `docs/superpowers/plans/2026-12-13-login-with-passkey.md` (append a short "Library API" note). Later tasks use those names, not guesses.
 
-- [ ] **Step 5: Add `app/src/passkey/config.ts`** with the two exports above.
+- [ ] **Step 5: Add `mobile/src/passkey/config.ts`** with the two exports above.
 
-- [ ] **Step 6: Check.** Run `cd app && npx tsc --noEmit && npx jest --silent`. Expected: exit 0.
+- [ ] **Step 6: Check.** Run `cd mobile && npx tsc --noEmit && npx jest --silent`. Expected: exit 0.
 
 - [ ] **Step 7: Commit.**
 
@@ -205,8 +205,8 @@ Expected: `"linked": true`
 ### Task 6: App client
 
 **Files:**
-- Modify: `app/src/api/hostClient.ts`, `app/src/types.ts`
-- Test: `app/src/__tests__/hostClient.test.ts`
+- Modify: `mobile/src/api/hostClient.ts`, `mobile/src/types.ts`
+- Test: `mobile/src/__tests__/hostClient.test.ts`
 
 **Interfaces:**
 - Produces: `LoginState = { supported: boolean; greeter: boolean; hasPassword: boolean; passkeys: number; attemptsLeft: number }` on `HostStatus.login`.
@@ -215,7 +215,7 @@ Expected: `"linked": true`
 
 - [ ] **Step 1: Write the failing tests** in the existing style: a 401 `bad-password` maps to code `bad-password`; 429 maps to `rate-limited`; 409 maps to `no-greeter`; a 200 login returns `{ offerPasskey: true }`; `removePasskeys` returns the removed count.
 
-- [ ] **Step 2: Run** `cd app && npx jest src/__tests__/hostClient.test.ts --silent`. Expected: FAIL.
+- [ ] **Step 2: Run** `cd mobile && npx jest src/__tests__/hostClient.test.ts --silent`. Expected: FAIL.
 
 - [ ] **Step 3: Implement.** Follow the existing `request()` helper; extend `LatchErrorCode` with `bad-password`, `no-greeter`, `rate-limited`, `passkey-failed`, `login-disabled`; add messages to `describeError`.
 
@@ -226,10 +226,10 @@ Expected: `"linked": true`
 ### Task 7: App login UI
 
 **Files:**
-- Create: `app/src/components/LoginSheet.tsx`
-- Create: `app/src/passkey/ceremony.ts`
-- Modify: `app/src/screens/DashboardScreen.tsx`, `app/src/screens/SettingsScreen.tsx`
-- Test: `app/src/__tests__/LoginSheet.test.tsx`
+- Create: `mobile/src/components/LoginSheet.tsx`
+- Create: `mobile/src/passkey/ceremony.ts`
+- Modify: `mobile/src/screens/DashboardScreen.tsx`, `mobile/src/screens/SettingsScreen.tsx`
+- Test: `mobile/src/__tests__/LoginSheet.test.tsx`
 
 **Interfaces:**
 - Consumes: the Task 6 client calls, `RP_ID`, `RP_NAME`, the library API noted in Task 1.
@@ -237,20 +237,20 @@ Expected: `"linked": true`
 
 - [ ] **Step 1: Write the failing tests** with mocked client calls: the password sheet shows an error and keeps the sheet open on `bad-password`; "Set up a passkey?" appears only when `offerPasskey` is true; **Not now** closes it; **Use passkey** is offered only when `passkeys > 0`; `stale-password` opens the password sheet with its own message; **Use passkey** is disabled when `hasPassword` is false; a saved password shows its confirmation.
 
-- [ ] **Step 2: Run** `cd app && npx jest src/__tests__/LoginSheet.test.tsx --silent`. Expected: FAIL.
+- [ ] **Step 2: Run** `cd mobile && npx jest src/__tests__/LoginSheet.test.tsx --silent`. Expected: FAIL.
 
 - [ ] **Step 3: Implement `LoginSheet`** per the spec, and add a **Log in** button beside the existing Lock/Unlock button in `DashboardScreen`, enabled only when `status.login.greeter` is true. The sheet offers **Use password** and, when a passkey is registered, **Use passkey**; after a password login, the setup prompt; messages from the spec's failure table, including the out-of-date password and the saved-password note.
 
 - [ ] **Step 4: `SettingsScreen`** gains **Remove passkey** when `passkeys > 0`, with a confirmation and `requireDeviceUnlock`.
 
-- [ ] **Step 5: Run** `cd app && npx tsc --noEmit && npx jest --silent`. Expected: exit 0.
+- [ ] **Step 5: Run** `cd mobile && npx tsc --noEmit && npx jest --silent`. Expected: exit 0.
 
 - [ ] **Step 6: Commit.**
 
 ### Task 8: Build and install
 
 **Files:**
-- Modify: `app/app.json` (version bump), `README.md` (install steps)
+- Modify: `mobile/app.json` (version bump), `README.md` (install steps)
 
 - [ ] **Step 1: Host.** Copy the daemon and helper into `~/.local/share/latchd/` and `/usr/lib/latch/` as the package does, including `host/vendor/`; install both units; remove `/etc/lightdm/lightdm.conf.d/50-latch-autologin.conf`; `systemctl daemon-reload`; restart `latchd` and `latch-login.socket`.
 - [ ] **Step 2: Check the greeter path by hand.** With no session (log out to the greeter is not possible while running this), at least check `systemctl status latch-login.socket` and that `loginctl` shows the running session. Full check happens in Step 5.

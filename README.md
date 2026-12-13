@@ -10,7 +10,7 @@ the phone lock first.
 
 ```
 Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
- (app/)                   (.ts.net TLS)          reads sysfs, locks Cinnamon
+ (mobile/)                   (.ts.net TLS)          reads sysfs, locks Cinnamon
 ```
 
 - The daemon listens on loopback only. Other devices cannot reach port 8765
@@ -18,9 +18,12 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 - `tailscale serve` gives a valid `https://<host>.<tailnet>.ts.net` name and
   proxies to the daemon. Android release builds block plain HTTP, so this is
   the only route into the host.
-- Both devices need the Tailscale app, signed in to the same tailnet.
+- The laptop needs the Tailscale app, signed in to your tailnet. The phone
+  runs Tailscale inside Latch, so it needs no separate app and no VPN setting.
 - The daemon also needs a bearer token. The app keeps the token in the Android
   Keystore through `expo-secure-store`.
+- The phone can also keep the laptop password there, so a fingerprint, face or
+  phone PIN logs the laptop in without typing.
 
 ## Folder layout
 
@@ -32,23 +35,26 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/power.py`                      | Queues `systemctl reboot` and `poweroff`        |
 | `host/schedule.py`                   | Runs a reboot or power off at a later time      |
 | `host/media.py`                      | `playerctl`, `wpctl` and `pactl` controls       |
+| `host/tuning.py`                     | Boreas mode, fan, charge and light commands     |
+| `host/login.py`                      | Talks to the login helper, counts wrong tries  |
+| `host/latch-login.py`                | Root helper: checks the password, types it     |
 | `host/polkit/10-latch-power.rules`   | Lets the desktop user run the power actions     |
 | `host/app.py`                        | HTTP API on `127.0.0.1:8765`                    |
 | `host/tailscale/policy.hujson`       | Tag, grant and policy tests                     |
-| `app/`                               | Expo / React Native Android client             |
+| `mobile/`                             | Expo / React Native Android client             |
 | `desktop/`                           | Tauri v2 laptop app (Rust + React + Tailwind)  |
-| `app/src/security/deviceAuth.ts`     | Phone screen-lock check (PIN, pattern, biometrics) |
+| `mobile/src/security/deviceAuth.ts`     | Phone screen-lock check (PIN, pattern, biometrics) |
 | `.github/workflows/release.yml`      | Builds the APK on a tag and adds it to the release |
 | `scripts/build-local-apk.sh`         | Builds a beta APK on this machine               |
-| `Latch-v1.2.5-beta-mobile.apk`       | Built local APK, ready to install               |
+| `Latch-v1.5.4-beta-mobile.apk`       | Built local APK, ready to install               |
 | `Latch_com.aljayz.latch_.../`        | Source icon, splash and store images            |
 
 ## 1. Set up the host
 
 ```bash
 mkdir -p ~/.local/share/latchd ~/.config/host-control
-cp host/battery.py host/screensaver.py host/session.py host/bootlock.py \
-  host/power.py host/tuning.py host/media.py host/schedule.py host/app.py \
+cp host/battery.py host/screensaver.py host/session.py host/power.py \
+  host/tuning.py host/media.py host/schedule.py host/login.py host/app.py \
   ~/.local/share/latchd/
 cp host/env.example ~/.config/host-control/env
 chmod 600 ~/.config/host-control/env
@@ -68,27 +74,22 @@ Then start it at boot, before any login. Replace `aljayz` and the home path in
 the units with your user name:
 
 ```bash
+sudo install -D -m 0755 host/latch-login.py /usr/lib/latch/host/latch-login.py
 sudo cp host/systemd/latchd.service /etc/systemd/system/
 sudo cp host/systemd/latch-login.socket host/systemd/latch-login@.service \
   /etc/systemd/system/
-sudo install -d -m 0750 /var/lib/latch-login
 sudo systemctl daemon-reload
 sudo systemctl enable --now latchd.service latch-login.socket
 systemctl --user disable --now latchd.service   # the old unit, if you made it
 ```
 
 There is no auto-login. After a power on the laptop waits at the LightDM login
-screen, and you log in from the Latch app. The app sends the password once; a
-root helper types it into the real login screen with `xdotool` and remembers it
-in `systemd-creds`, so a passkey can log you in next time.
+screen. The phone sends the password; a root helper checks it against
+`/etc/shadow` and types it into the real login screen with `xdotool`.
 
-**The stored password is readable by root on the laptop.** `systemd-creds`
-binds it to this machine, so a copy of the file on another computer is useless,
-but anyone with root on this laptop can read it. That is the price of logging
-in while you are away from it. The laptop keyboard always works.
-
-If you change the Linux password, the next passkey login says the saved
-password is out of date. Type the new password once, and it is replaced.
+The laptop keeps no copy of the password. The phone can keep one, encrypted in
+the Android Keystore, and reads it only after your fingerprint, face or phone
+PIN. The laptop keyboard always works.
 
 `host/systemd/latchd-user.service` is the old session-scoped unit; keep it only
 for rollback.
@@ -133,17 +134,18 @@ gives the laptop no way to start connections back to your devices.
 
 ## 3. Pair the phone
 
-1. Install `Latch-v1.2.5-beta-mobile.apk` (local build) or
-   `Latch-1.2.5-release.apk` (GitHub release) on the phone. Keep a screen lock (PIN,
-   pattern, password or fingerprint) on the phone. Latch asks for it.
-2. Install the Tailscale app on the phone if it is not there yet, then log in
-   to the same tailnet. **Settings** in Latch has a **Get Tailscale** button.
-   Turn Tailscale on before you use Latch.
-3. Open Latch and enter:
-   - Host URL: the host name only, like `<host>.<tailnet>.ts.net`. Latch puts
-     `https://` in front for you.
-   - Token: the value of `LATCH_TOKEN` in `~/.config/host-control/env`
-4. Tap **Test connection**, then **Save and connect**.
+1. Install `Latch-v1.5.4-beta-mobile.apk` (local build) or `Latch-<version>-release.apk`
+   (GitHub release) on the phone. Keep a screen lock (PIN, pattern, password or
+   fingerprint) on the phone. Latch asks for it.
+2. Open Latch. Three screens, in this order:
+   - **Join your private network.** Tailscale runs inside Latch, so the phone
+     needs no Tailscale app. Sign in once. The app keeps that sign-in after an
+     update.
+   - **Pick your laptop.** Tap the machine that runs the Latch host.
+   - **Enter the token.** The host name is filled in. Paste the value of
+     `LATCH_TOKEN` from `~/.config/host-control/env`.
+3. Tap **Connect**. Latch checks the token with one request, then opens the
+   dashboard.
 
 The dashboard shows the battery ring, charging state, draw in watts, the lock
 state and the session type. **Lock screen** asks for confirmation first.
@@ -173,14 +175,32 @@ next. It also shows and sets the output volume, and mutes it. Playback needs
 `playerctl` on the laptop (`sudo apt install playerctl`). The volume works with
 the PipeWire or PulseAudio tools that Mint already has.
 
+## Log in to the laptop from the phone
+
+The laptop waits at the LightDM login screen after a power on. Tap **Log in** on
+the dashboard, then choose one of two ways:
+
+- **Use password.** Type the Linux password once. The host types it into the
+  real login screen with `xdotool`. The next time, the sheet offers to save it
+  on this phone.
+- **Phone unlock.** The phone asks for your fingerprint, face or phone PIN, then
+  sends the saved password. The password stays encrypted on the phone.
+
+The laptop keeps no copy of the password. A wrong password counts down from
+three tries; a fourth answer waits a few minutes.
+
 ## Tailscale on the phone
 
-Latch uses the Tailscale app on the phone. If it is not installed, open
-**Settings** in Latch and press **Get Tailscale**. Install it, then log in to
-the same tailnet as the laptop.
+Tailscale runs inside Latch, so the phone needs no separate Tailscale app and
+no VPN setting. Sign in once on the first screen. The node keeps its key in the
+app's own storage, so an app update does not ask for a new sign-in. Keep the
+Tailscale app off on this phone: only the node inside Latch should run there.
 
 No other app can reach the daemon: the phone sends its requests through the
 tailnet address, and the daemon stays on loopback.
+
+In the Tailscale admin console, find the phone under **Machines** and choose
+**Disable key expiry**. Otherwise the node stops after 180 days.
 
 ## API
 
@@ -193,17 +213,14 @@ tailnet address, and the daemon stays on loopback.
 | POST   | `/unlock` | bearer | Unlocks the session; 403 when turned off, 429 when too soon |
 | POST   | `/reboot` | bearer | Queues a reboot; 202 Accepted                |
 | POST   | `/shutdown` | bearer | Queues a power off; 202 Accepted          |
+| GET    | `/tuning` | bearer | Boreas mode, temps, fans, keyboard light    |
+| POST   | `/tuning` | bearer | One allowlisted Boreas command              |
 | GET    | `/media`  | bearer | Player, track and output volume             |
 | POST   | `/media`  | bearer | One allowlisted player or volume command    |
 | GET    | `/schedule` | bearer | Reboots and shutdowns that are waiting    |
 | POST   | `/schedule` | bearer | Queues one; body `{"action", "minutes"}`  |
 | POST   | `/schedule/cancel` | bearer | Cancels one by `id`, or all without one |
-| POST   | `/login` | bearer | Body `{"password"}`; logs in at the greeter, saves the password |
-| POST   | `/login/passkey/options` | bearer | WebAuthn options for a stored passkey |
-| POST   | `/login/passkey` | bearer | One passkey answer, plus the `challenge` |
-| POST   | `/login/passkey/register/options` | bearer | Body `{"password"}`; options for a new passkey |
-| POST   | `/login/passkey/register` | bearer | The new passkey, plus the `challenge` |
-| POST   | `/login/passkey/remove` | bearer | Removes every passkey on the laptop |
+| POST   | `/login` | bearer | Body `{"password"}`; logs in at the greeter |
 
 Add `?force=1` to `/reboot` or `/shutdown` to ignore inhibitors.
 
@@ -229,8 +246,7 @@ npx expo export --platform android
 who does not use a terminal, then shows the address and the token to type into
 the phone.
 
-- It copies the daemon files and the vendored WebAuthn package, makes the
-  token, and starts the service.
+- It copies the daemon files, makes the token, and starts the service.
 - One password prompt installs the boot service, the login helper with its
   socket, and the polkit rule. It removes any old auto-login file.
 - It shows **Latch is running**, the **Address** and the **Token**, each with a
@@ -294,7 +310,7 @@ Build the package:
 ./scripts/build-local-desktop.sh -v 1.2.2 -deb
 ```
 
-`-v` sets the version; with no option it uses `app/app.json`. `-deb` builds the
+`-v` sets the version; with no option it uses `mobile/app.json`. `-deb` builds the
 Debian package only. With no target the script builds every target this machine
 can build. Debian is the only target for now; Windows comes later, so a new
 target goes in the `targets` list and a `build_<target>` function.
@@ -337,7 +353,7 @@ The `-v` option sets the tag in the file name. Write `1.2.2`, not `v1.2.2`: the
 script adds the `v`. A local build keeps that `-v<version>` tag and the `beta`
 mark in its name, for example `Latch-v1.2.2-beta-release.apk`, so you can tell it
 apart from a release that GitHub Actions built. With no option, the script uses
-the version in `app/app.json`.
+the version in `mobile/app.json`.
 
 Add `--stable` to build a stable APK instead:
 
@@ -348,9 +364,9 @@ Add `--stable` to build a stable APK instead:
 A stable APK is named `Latch-v1.2.2-release.apk`, has no Beta mark, and looks
 for the official release once a day. That is the local way to try the update
 prompt. A beta APK never asks GitHub. The raw Gradle output stays in
-`app/android/app/build/outputs/apk/release/app-release.apk`.
+`mobile/android/app/build/outputs/apk/release/app-release.apk`.
 
-The option also writes the version and a new `versionCode` into `app/app.json`
+The option also writes the version and a new `versionCode` into `mobile/app.json`
 before the build, so the APK inside carries the same version as its file name.
 `versionCode` becomes `major * 10000 + minor * 100 + patch`: `1.2.2` gives
 `10202`, so it always grows and the phone accepts the update. You do not edit
@@ -362,7 +378,7 @@ before you publish.
 
 ## Build a GitHub release
 
-Push a tag with the version you want, no edit to `app/app.json` needed:
+Push a tag with the version you want, no edit to `mobile/app.json` needed:
 
 ```bash
 git tag v1.2.1
@@ -375,7 +391,7 @@ on Ubuntu, and attaches `Latch-1.2.1-release.apk` and
 start the workflow by hand from the Actions tab; it then keeps both files as run
 artifacts and makes no release.
 
-On a tag the workflow writes the tag version into `app/app.json` before the
+On a tag the workflow writes the tag version into `mobile/app.json` before the
 build, the same way the local script does. A manual run uses the version that is
 already in `app.json`.
 
@@ -390,7 +406,7 @@ update over the installed app. The key stays out of the repo:
 `scripts/build-local-apk.sh` reads that file. For GitHub, add three repository
 secrets: `LATCH_KEYSTORE_BASE64` (`base64 -w0 ~/.config/latch/release.keystore`),
 `LATCH_KEYSTORE_PASSWORD` and `LATCH_KEY_PASSWORD`. The alias is always `latch`.
-`app/plugins/withReleaseSigning.js` writes the signing config into the native
+`mobile/plugins/withReleaseSigning.js` writes the signing config into the native
 project during prebuild, so the key never lands in the repo.
 
 ## Updates in the app
@@ -420,6 +436,8 @@ Delete it on a network that can reach Maven Central.
 - The token is compared in constant time and lives in a `0600` file on the host.
 - The app accepts `https://` host URLs only and stores both URL and token in the
   Android Keystore.
+- The saved laptop password also lives in the Android Keystore. Latch reads it
+  only after the phone lock check, and deletes it when the laptop rejects it.
 - `/lock`, `/unlock`, `/reboot` and `/shutdown` are the only actions the API
   exposes. Each needs the bearer token and writes a line to the journal.
   Unlock allows one request every 2 seconds, power actions one every 5.

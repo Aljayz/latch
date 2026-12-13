@@ -124,7 +124,7 @@ def test_lock_uses_session_id(monkeypatch): ...
 ### Task 5: App shows the login screen state
 
 **Files:**
-- Modify: `app/src/types.ts`, `app/src/screens/DashboardScreen.tsx`
+- Modify: `mobile/src/types.ts`, `mobile/src/screens/DashboardScreen.tsx`
 - Test: none (typecheck plus one existing suite)
 
 **Interfaces:**
@@ -132,7 +132,7 @@ def test_lock_uses_session_id(monkeypatch): ...
 
 - [ ] **Step 1: Add the fields.** `active?: boolean | null`.
 - [ ] **Step 2: Dashboard.** `const noSession = screen?.sessionType === 'none' || screen?.code === 'no-session';` Title "At the login screen", hint "Log in at the laptop once. Latch works after that.", lock button disabled.
-- [ ] **Step 3: Run** `cd app && npx tsc --noEmit && npx jest`. Expected: exit 0, tests pass.
+- [ ] **Step 3: Run** `cd mobile && npx tsc --noEmit && npx jest`. Expected: exit 0, tests pass.
 - [ ] **Step 4: Commit.**
 
 ### Task 6: Units, LightDM and polkit
