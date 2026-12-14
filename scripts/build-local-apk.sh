@@ -100,14 +100,35 @@ fi
 out="$root/Latch-v${version}${tag}-mobile.apk"
 cp android/app/build/outputs/apk/release/app-release.apk "$out"
 
+# Ask apkanalyzer which classes the dex defines. A plain grep also finds a
+# class that the dex only refers to, and such an APK still fails at runtime
+# with NoClassDefFoundError, so only a defined class counts here.
+apkanalyzer_bin=$(command -v apkanalyzer || true)
+if [ -z "$apkanalyzer_bin" ]; then
+  for candidate in "$ANDROID_HOME"/cmdline-tools/*/bin/apkanalyzer; do
+    [ -x "$candidate" ] && apkanalyzer_bin=$candidate
+  done
+fi
+if [ -z "$apkanalyzer_bin" ]; then
+  printf 'Error: apkanalyzer is missing. Install the Android cmdline-tools.\n' >&2
+  exit 1
+fi
+
 dex_tmp=$(mktemp -d)
 trap 'rm -rf "$dex_tmp"' EXIT
-unzip -q -o "$out" 'classes*.dex' -d "$dex_tmp"
-# go/Seq$RefMap is not named in the app code, so it is there only when the
+printf 'Reading the dex packages. This takes a few seconds.\n'
+if ! "$apkanalyzer_bin" dex packages --defined-only "$out" > "$dex_tmp/packages.txt" 2> "$dex_tmp/packages.err"; then
+  printf 'Error: apkanalyzer could not read %s.\n' "$out" >&2
+  cat "$dex_tmp/packages.err" >&2
+  exit 1
+fi
+# A defined class line starts with C and ends with the class name, as in:
+#   C d 12 12 339 com.aljayz.latch.tsnet.tailnet.Tailnet
+# go.Seq$RefMap is not named in the app code, so it is there only when the
 # whole jar is in the dex.
-for name in 'com/aljayz/latch/tsnet/tailnet/Tailnet' 'go/Seq$RefMap'; do
-  if ! grep -a -F -q -- "$name" "$dex_tmp"/*.dex; then
-    printf 'Error: the APK has no %s. The embedded tailnet would fail at runtime.\n' "$name" >&2
+for name in 'com.aljayz.latch.tsnet.tailnet.Tailnet' 'go.Seq$RefMap'; do
+  if ! awk -v cls="$name" '$1 == "C" && $NF == cls { found = 1 } END { exit found ? 0 : 1 }' "$dex_tmp/packages.txt"; then
+    printf 'Error: the APK does not define %s. The embedded tailnet would fail at runtime.\n' "$name" >&2
     exit 1
   fi
 done
