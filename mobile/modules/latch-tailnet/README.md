@@ -96,6 +96,17 @@ and gomobile is a tool dependency there, so `go mod tidy` keeps it.
 
 Then build the app as usual: `cd app && npx expo run:android`.
 
+## Where the Go classes come from
+
+The module uses the Go jar as `compileOnly`, and the app adds the same jar in
+`mobile/plugins/withTailnetJar.js` (listed in `app.json`). Gradle does not put a
+local jar of a library module into the app's dex. Without the plugin the APK
+has the calls and no `Tailnet` class, and every call fails with
+`java.lang.NoClassDefFoundError: com.aljayz.latch.tsnet.tailnet.Tailnet`.
+Do not change either side alone, and keep the plugin in `app.json`.
+`scripts/build-local-apk.sh` fails the build when the class is missing from the
+APK.
+
 ## Android interface note
 
 Android denies `NETLINK_ROUTE` to an app since API 30, so Go's

@@ -25,5 +25,10 @@ dependencies {
   // The Go tsnet layer, unpacked from the AAR by scripts/build-tailnet-aar.sh.
   // Gradle cannot package a local .aar inside another library, so the script
   // unpacks it: classes.jar here and libgojni.so in jniLibs.
-  implementation files("libs/latchtailnet/classes.jar")
+  //
+  // compileOnly, not implementation: Gradle drops a local jar of a library
+  // module from the app's dex, so the classes would be missing at runtime
+  // (NoClassDefFoundError: com.aljayz.latch.tsnet.tailnet.Tailnet). The app
+  // adds the same jar itself in plugins/withTailnetJar.js.
+  compileOnly files("libs/latchtailnet/classes.jar")
 }

@@ -21,6 +21,7 @@
     },
     "plugins": [
       "./plugins/withReleaseSigning",
+      "./plugins/withTailnetJar",
       "expo-secure-store",
       [
         "expo-splash-screen",
