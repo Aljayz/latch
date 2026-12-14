@@ -1,7 +1,5 @@
 import { isTailnetAvailable, readStatus, requestOverTailnet } from '../network/tailnetNode';
 import type {
-  AdminRequest,
-  ApprovalsReply,
   Health,
   HostConfig,
   HostStatus,
@@ -29,9 +27,6 @@ export type LatchErrorCode =
   | 'no-greeter'
   | 'login-disabled'
   | 'login-unavailable'
-  | 'admin-disabled'
-  | 'admin-expired'
-  | 'admin-decided'
   | 'rate-limited'
   | 'timeout'
   | 'network'
@@ -153,15 +148,9 @@ async function request<T>(
   if (status === 401) {
     throw new LatchError('unauthorized', 'The host rejected this token.', 401);
   }
-  if (status === 404 && body.code === 'not-found') {
-    throw new LatchError('admin-expired', 'This request expired, or it is gone.', 404);
-  }
   if (status === 409) {
-    const known: Record<string, LatchErrorCode> = {
-      'no-greeter': 'no-greeter',
-      decided: 'admin-decided',
-    };
-    const match = typeof body.code === 'string' ? known[body.code] : undefined;
+    const known = ['no-greeter'] as const;
+    const match = known.find((code) => code === body.code);
     throw new LatchError(
       match ?? 'server',
       String(body.error ?? 'The host refused the request.'),
@@ -176,13 +165,6 @@ async function request<T>(
       throw new LatchError(
         'login-disabled',
         String(body.error ?? 'Remote login is turned off on this host.'),
-        403,
-      );
-    }
-    if (body.code === 'admin-disabled') {
-      throw new LatchError(
-        'admin-disabled',
-        String(body.error ?? 'Admin approval is turned off on this host.'),
         403,
       );
     }
@@ -224,34 +206,6 @@ async function request<T>(
     );
   }
   return body as T;
-}
-
-export function fetchApprovals(config: HostConfig): Promise<ApprovalsReply> {
-  return request<ApprovalsReply>(config, '/approvals', { timeoutMs: 5000 });
-}
-
-export type ApprovalResult = {
-  ok: boolean;
-  request: AdminRequest;
-};
-
-/** Allow one request once, or for the next five minutes. */
-export function allowApproval(
-  config: HostConfig,
-  id: string,
-  minutes: 0 | 5,
-): Promise<ApprovalResult> {
-  return request<ApprovalResult>(config, '/approvals/allow', {
-    method: 'POST',
-    body: { id, minutes },
-  });
-}
-
-export function denyApproval(config: HostConfig, id: string): Promise<ApprovalResult> {
-  return request<ApprovalResult>(config, '/approvals/deny', {
-    method: 'POST',
-    body: { id },
-  });
 }
 
 export function fetchHealth(config: HostConfig, timeoutMs = 4000): Promise<Health> {
@@ -405,12 +359,6 @@ export function describeError(error: unknown): string {
         return 'Remote login is off on this host, or its passkey domain is not set.';
       case 'login-unavailable':
         return 'The login helper on the laptop did not answer. Check latch-login.socket.';
-      case 'admin-disabled':
-        return 'Admin approval is off on this host. Set LATCH_ALLOW_ADMIN=1 in its env file and restart latchd.';
-      case 'admin-expired':
-        return 'This request expired. The command has to run again.';
-      case 'admin-decided':
-        return 'This request was already answered.';
       case 'rate-limited':
         return 'An action was just sent. Wait a moment and try again.';
       default:

@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react';
-import { Platform, Pressable, Text, View } from 'react-native';
+import { Platform, Pressable, Switch, Text, View } from 'react-native';
 
 import { colors } from '../../theme/colors';
-import { TailnetSwitch } from '../TailnetSwitch';
 
 type Props = {
   icon?: ReactNode;
@@ -63,14 +62,13 @@ export function SettingToggleRow({
           </Text>
         ) : null}
       </View>
-      {/* The row around this switch carries the label, so the switch stays
-          quiet for a screen reader. */}
-      <TailnetSwitch
+      <Switch
         value={value}
-        onPress={flip}
-        busy={busy}
-        disabled={disabled}
-        accessible={false}
+        onValueChange={onValueChange}
+        disabled={inactive}
+        trackColor={{ false: colors.ink700, true: colors.mint400 }}
+        thumbColor={value ? colors.ink950 : colors.fog300}
+        ios_backgroundColor={colors.ink700}
       />
     </Pressable>
   );

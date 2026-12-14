@@ -3,7 +3,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  Fingerprint,
   Info,
   KeyRound,
   Link2,
@@ -26,7 +25,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { describeError, fetchHealth, fetchStatus } from '../api/hostClient';
+import { describeError, fetchStatus } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import { SettingRow } from '../components/settings/SettingRow';
 import { SettingSection } from '../components/settings/SettingSection';
@@ -41,11 +40,7 @@ import {
 } from '../network/tailnetNode';
 import { signInWithSheet, useCloseLoginSheetOnConnect } from '../network/tailnetLogin';
 import { nodeView } from '../network/tailnetView';
-import { hasDeviceLock, requireDeviceUnlock } from '../security/deviceAuth';
-import { resolveLockOn } from '../security/lockView';
-import { loadAdminAlerts, saveAdminAlerts } from '../storage/adminAlerts';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
-import { loadAppLock, saveAppLock } from '../storage/appLock';
 import { clearPhoneKey, loadPhoneKey } from '../storage/phoneKey';
 import { colors } from '../theme/colors';
 import type { HostConfig } from '../types';
@@ -76,8 +71,6 @@ type Props = {
   updateNote?: string | null;
   /** The saved phone login changed, so the lock gate must read it again. */
   onPhoneLoginChange?: () => void;
-  /** The app lock choice changed, so the gate in App.tsx must read it again. */
-  onAppLockChange?: () => void;
 };
 
 /**
@@ -96,7 +89,6 @@ export function SettingsScreen({
   checkingForUpdates = false,
   updateNote,
   onPhoneLoginChange,
-  onAppLockChange,
 }: Props) {
   const insets = useSafeAreaInsets();
 
@@ -111,14 +103,6 @@ export function SettingsScreen({
   const [notice, setNotice] = useState<string | null>(null);
   /** True when this phone holds the laptop password for phone unlock. */
   const [hasSavedLogin, setHasSavedLogin] = useState(false);
-  /** The saved app lock choice. Null means this phone never chose. */
-  const [lockPref, setLockPref] = useState<boolean | null>(null);
-  const [savingLock, setSavingLock] = useState(false);
-  const lockOn = resolveLockOn(lockPref, hasSavedLogin);
-  /** True when this phone shows sudo requests from the laptop. */
-  const [adminAlerts, setAdminAlerts] = useState(true);
-  /** The laptop's own flag, for the row's note. Null until it answers. */
-  const [adminEnabled, setAdminEnabled] = useState<boolean | null>(null);
   const [removingLogin, setRemovingLogin] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [nodeBusy, setNodeBusy] = useState(false);
@@ -134,33 +118,10 @@ export function SettingsScreen({
         }
       })
       .catch(() => undefined);
-    loadAppLock()
-      .then((pref) => {
-        if (active) {
-          setLockPref(pref);
-        }
-      })
-      .catch(() => undefined);
-    loadAdminAlerts()
-      .then((on) => {
-        if (active) {
-          setAdminAlerts(on);
-        }
-      })
-      .catch(() => undefined);
-    if (initial) {
-      fetchHealth(initial, 4000)
-        .then((health) => {
-          if (active) {
-            setAdminEnabled(health.adminEnabled === true);
-          }
-        })
-        .catch(() => undefined);
-    }
     return () => {
       active = false;
     };
-  }, [initial]);
+  }, []);
 
   const supported = isTailnetAvailable();
   const [status, refreshNode] = useNodeStatus();
@@ -215,69 +176,11 @@ export function SettingsScreen({
     ]);
   };
 
-  /** Show or hide admin requests on this phone. The laptop keeps its own flag. */
-  const setShowAdmin = async (next: boolean) => {
-    setError(null);
-    setNotice(null);
-    try {
-      await saveAdminAlerts(next);
-      setAdminAlerts(next);
-      setNotice(
-        next
-          ? 'Admin requests from the laptop show on this phone.'
-          : 'Admin requests are hidden on this phone.',
-      );
-    } catch {
-      setError('This phone could not save the admin approval setting.');
-    }
-  };
-
-  /**
-   * Turn the app lock on or off. Both directions ask for the phone unlock, so
-   * someone holding an open phone cannot remove the lock.
-   */
-  const setAppLock = async (next: boolean) => {
-    setError(null);
-    setNotice(null);
-    setSavingLock(true);
-    try {
-      if (next && !(await hasDeviceLock())) {
-        setError(
-          'Set a screen lock on this phone first (PIN, pattern, password or fingerprint).',
-        );
-        return;
-      }
-      const check = await requireDeviceUnlock(
-        next ? 'Turn on the app lock' : 'Turn off the app lock',
-      );
-      if (!check.ok) {
-        // A cancel says nothing. A failure says what went wrong.
-        if (!check.cancelled) {
-          setError(check.message);
-        }
-        return;
-      }
-      await saveAppLock(next);
-      setLockPref(next);
-      // The gate in App.tsx holds the old choice, so tell it now.
-      onAppLockChange?.();
-      setNotice(
-        next
-          ? 'App lock is on. Latch asks for your phone unlock when it opens.'
-          : 'App lock is off. Latch opens without a phone prompt.',
-      );
-    } catch {
-      setError('This phone could not change the app lock setting.');
-    } finally {
-      setSavingLock(false);
-    }
-  };
-
   /** Forget the laptop password that Phone unlock uses. It lives on this phone only. */
   const removeSavedLogin = () => {
     Alert.alert(
       'Remove the saved login?',
-      'Latch forgets the laptop password on this phone. The app lock keeps its own setting, so it does not change. You can log in with the password again and save it later.',
+      'Latch forgets the laptop password on this phone. You can log in with the password again and save it later.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -288,12 +191,6 @@ export function SettingsScreen({
             setError(null);
             setNotice(null);
             try {
-              // A phone that never chose keeps the lock it has now, instead of
-              // losing it when the saved login goes away.
-              if (lockPref === null && lockOn) {
-                await saveAppLock(true);
-                setLockPref(true);
-              }
               await clearPhoneKey();
               setHasSavedLogin(false);
               // The gate in App.tsx reads the saved login, so tell it now.
@@ -551,36 +448,7 @@ export function SettingsScreen({
         </SettingSection>
 
         {/* 3. This phone and the host pairing */}
-        <SettingSection
-          title="This phone"
-          footer={
-            <Text className="text-[11px] leading-4 text-fog-500">
-              The app lock asks for your phone unlock each time Latch opens. It uses the screen
-              lock of this phone, not a Latch password.
-            </Text>
-          }
-        >
-          <SettingToggleRow
-            icon={<Fingerprint size={18} color={colors.fog400} />}
-            title="App lock"
-            subtitle="Ask for your phone unlock each time Latch opens"
-            value={lockOn}
-            busy={savingLock}
-            onValueChange={(next) => void setAppLock(next)}
-          />
-          <SettingToggleRow
-            icon={<ShieldCheck size={18} color={colors.fog400} />}
-            title="Admin approval"
-            subtitle={
-              adminEnabled === false
-                ? 'Off on the laptop. Set LATCH_ALLOW_ADMIN=1 there to allow sudo requests.'
-                : adminEnabled === null
-                  ? 'Shows sudo requests from the laptop'
-                  : 'Shows sudo requests from the laptop on this phone'
-            }
-            value={adminAlerts}
-            onValueChange={(next) => void setShowAdmin(next)}
-          />
+        <SettingSection title="This phone">
           {hasSavedLogin ? (
             <SettingRow
               icon={<Smartphone size={18} color={colors.fog400} />}
