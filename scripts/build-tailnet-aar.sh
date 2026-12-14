@@ -18,7 +18,9 @@ javapkg="com.aljayz.latch.tsnet"
 gomobile_version="v0.0.0-20261210021432-8278c22f72ca"
 tailscale_version="v1.106.5"
 android_api="24"
-abi="${ABI:-android/arm64,android/arm,android/amd64}"
+# One ABI by default. The Latch phone is arm64, and every extra ABI puts
+# another ~30 MB Go library in the APK. Set ABI to build more than one.
+abi="${ABI:-android/arm64}"
 
 find_tool() {
   local name=$1 fallback=$2

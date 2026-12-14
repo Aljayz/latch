@@ -69,13 +69,13 @@ never pass through, because the Go layer builds the URL path from a fixed list.
 ```
 mobile/modules/latch-tailnet/
   go/                     the Go tsnet layer (one package, gomobile-ready)
-  android/                the Expo module and the AAR (libs/latchtailnet.aar)
+  android/                the Expo module and the built library (libs/latchtailnet/)
   src/LatchTailnet.ts     the typed TypeScript wrapper
 ```
 
 ## Build the AAR
 
-The AAR holds compiled Tailscale for three ABIs, so it stays out of git.
+The built library holds compiled Tailscale and is large, so it stays out of git.
 
 ```bash
 ./scripts/build-tailnet-aar.sh
@@ -86,8 +86,9 @@ not keep the `.aar` itself: Gradle cannot package a local `.aar` inside a
 library module, so the script unpacks it into `classes.jar` and
 `jni/<abi>/libgojni.so` for the module. Both are ignored by git.
 
-Set `ABI=android/arm64` to build for one phone only and save time; the default
-builds arm64, arm and amd64.
+The default builds arm64 only, which is what the Latch phone runs. Each extra
+ABI adds about 30 MB to the APK, so build one ABI unless you need more. To build
+for more, set `ABI=android/arm64,android/arm,android/amd64`.
 
 Needs Go 1.27 or newer, a JDK 17 (a JRE is not enough, because `gomobile` runs
 `javac`), gomobile (the script prints the pinned version when it is missing)
