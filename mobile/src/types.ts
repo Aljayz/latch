@@ -165,6 +165,24 @@ export type ScheduleStatus = {
   items: ScheduledPower[];
 };
 
+export type AdminRequest = {
+  id: string;
+  user: string;
+  /** The command sudo will run, as `/proc` gave it. */
+  argv: string[];
+  cwd: string;
+  /** False when the laptop holds no admin password yet. */
+  store: boolean;
+  state: string;
+  secondsLeft: number;
+  createdAt: string;
+};
+
+export type ApprovalsReply = {
+  pending: AdminRequest[];
+  window: { secondsLeft: number } | null;
+};
+
 export type Health = {
   ok: boolean;
   service: string;
@@ -174,6 +192,10 @@ export type Health = {
   unlockEnabled?: boolean;
   powerEnabled?: boolean;
   loginSupported?: boolean;
+  /** The laptop allows sudo requests from this phone. */
+  adminEnabled?: boolean;
+  /** True or false once a helper reported it, null before that. */
+  adminStore?: boolean | null;
   boreas?: BoreasCapability | null;
   media?: MediaCapability | null;
   warning?: string;
