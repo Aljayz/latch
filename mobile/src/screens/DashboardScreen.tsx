@@ -570,8 +570,10 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
         <AdminRequestCard
           key={item.id}
           request={item}
+          hasPassword={approvals.hasPassword}
           busy={approvals.busy}
           onDecide={(decision) => approvals.decide(decision, item)}
+          onOpenSettings={onOpenSettings}
         />
       ))}
       {approvals.result ? (
@@ -585,9 +587,25 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
         </Text>
       ) : null}
       {approvals.windowSeconds ? (
-        <Text className="mt-3 text-xs text-fog-500">
-          {windowLabel(approvals.windowSeconds)}
-        </Text>
+        <View className="mt-3 flex-row items-center rounded-xl border border-ink-800 bg-ink-900 px-3 py-1.5">
+          <View className="h-1.5 w-1.5 rounded-full bg-mint-400" />
+          <Text className="ml-2 flex-1 py-1.5 text-xs leading-4 text-fog-300">
+            {windowLabel(approvals.windowSeconds)}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Stop allowing sudo"
+            accessibilityHint="The next command asks this phone again"
+            accessibilityState={{ disabled: approvals.cancelling, busy: approvals.cancelling }}
+            disabled={approvals.cancelling}
+            onPress={approvals.cancelWindow}
+            className="ml-2 min-h-[40px] justify-center px-2"
+          >
+            <Text className="text-[13px] font-medium text-rose-400">
+              {approvals.cancelling ? 'Stopping…' : 'Stop'}
+            </Text>
+          </Pressable>
+        </View>
       ) : null}
 
       <Card className="mt-4">

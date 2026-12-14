@@ -9,6 +9,7 @@ import {
   windowLabel,
 } from '../network/adminApprovalView';
 import { loadAdminAlerts, saveAdminAlerts } from '../storage/adminAlerts';
+import { clearAdminKey, loadAdminKey, saveAdminKey } from '../storage/adminKey';
 import type { AdminRequest } from '../types';
 
 jest.mock('expo-secure-store', () => ({
@@ -20,6 +21,7 @@ jest.mock('expo-secure-store', () => ({
 
 const setItemAsync = SecureStore.setItemAsync as jest.Mock;
 const getItemAsync = SecureStore.getItemAsync as jest.Mock;
+const deleteItemAsync = SecureStore.deleteItemAsync as jest.Mock;
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -32,7 +34,6 @@ function request(overrides: Partial<AdminRequest> = {}): AdminRequest {
     user: 'aljayz',
     argv: ['sudo', 'apt', 'upgrade'],
     cwd: '/home/aljayz/project',
-    store: true,
     state: 'pending',
     secondsLeft: 57,
     createdAt: '2026-12-14T10:00:00+00:00',
@@ -79,11 +80,37 @@ test('the countdown says what is left', () => {
   expect(countdownLabel(-3)).toBe('Expired');
 });
 
-test('an allow needs a stored password and no answer in flight', () => {
+test('an allow needs a live request and no answer in flight', () => {
   expect(allowEnabled(request(), false)).toBe(true);
-  expect(allowEnabled(request({ store: false }), false)).toBe(false);
   expect(allowEnabled(request(), true)).toBe(false);
   expect(allowEnabled(null, false)).toBe(false);
+});
+
+test('the sudo password is kept as typed', async () => {
+  await saveAdminKey('hunter2 ');
+
+  expect(setItemAsync).toHaveBeenCalledWith('latch.admin-key.v1', 'hunter2 ', {
+    keychainAccessible: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY',
+  });
+});
+
+test('an empty sudo password is not saved', async () => {
+  await expect(saveAdminKey('')).rejects.toThrow('The password is empty.');
+
+  expect(setItemAsync).not.toHaveBeenCalled();
+});
+
+test('a missing sudo password reads as null', async () => {
+  await expect(loadAdminKey()).resolves.toBeNull();
+
+  getItemAsync.mockResolvedValueOnce('hunter2');
+  await expect(loadAdminKey()).resolves.toBe('hunter2');
+});
+
+test('the sudo password can be removed', async () => {
+  await clearAdminKey();
+
+  expect(deleteItemAsync).toHaveBeenCalledWith('latch.admin-key.v1');
 });
 
 test('the window reads in whole minutes', () => {

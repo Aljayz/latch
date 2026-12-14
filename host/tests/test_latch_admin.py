@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -26,37 +27,28 @@ class Fake:
         peer=1000,
         uid=1000,
         owner=(0, 0o755),
-        store=None,
         reply=None,
-        secret="hunter2",
     ):
         self.procs = procs or {}
         self.peer_value = peer
         self.uid = uid
         self.owner_value = owner
-        self.store = Path(store) if store else Path("/nonexistent/latch-admin.cred")
-        self.reply = reply if reply is not None else {"decision": "allow"}
-        self.secret = secret
+        self.reply = reply if reply is not None else {"decision": "allow", "password": "hunter2"}
         self.asked = None
 
     def ask(self, payload):
         self.asked = payload
         return self.reply
 
-    def decrypt(self):
-        return self.secret
-
     def deps(self):
         return latch_admin.Deps(
             user="aljayz",
             askpass=ASKPASS,
-            store=self.store,
             uid=self.uid,
             proc=lambda pid: self.procs.get(pid),
             peer=lambda: self.peer_value,
             owner=lambda: self.owner_value,
             ask=self.ask,
-            decrypt=self.decrypt,
         )
 
 
@@ -70,10 +62,26 @@ def ask(fake, pid=900):
     return latch_admin.handle({"action": "askpass", "pid": pid}, fake.deps())
 
 
+def test_the_daemon_gets_one_http_post():
+    raw = latch_admin.http_request({"action": "request", "user": "aljayz"})
+    head, _, body = raw.partition(b"\r\n\r\n")
+
+    assert head.startswith(b"POST /admin/request HTTP/1.1\r\n")
+    assert b"Content-Length: %d\r\n" % len(body) in head
+    assert b"Connection: close" in head
+    assert json.loads(body) == {"action": "request", "user": "aljayz"}
+
+
+def test_the_reply_body_is_read_from_the_headers():
+    raw = b"HTTP/1.1 200 OK\r\nContent-Length: 24\r\n\r\n{\"decision\": \"allow\"}"
+
+    assert latch_admin.http_json(raw) == {"decision": "allow"}
+    assert latch_admin.http_json(b"not a reply") == {}
+    assert latch_admin.http_json(b"HTTP/1.1 400 Bad\r\n\r\n[]") == {}
+
+
 def test_an_allow_returns_the_password(tmp_path):
-    store = tmp_path / "latch-admin.cred"
-    store.write_text("sealed")
-    fake = Fake(procs=good_procs(), store=str(store))
+    fake = Fake(procs=good_procs())
 
     reply = ask(fake)
 
@@ -81,14 +89,11 @@ def test_an_allow_returns_the_password(tmp_path):
     # The command comes from sudo's own /proc entry, never from the askpass client.
     assert fake.asked["argv"] == ["sudo", "apt", "upgrade"]
     assert fake.asked["cwd"] == "/home/aljayz/project"
-    assert fake.asked["store"] is True
     assert fake.asked["sudoPid"] == 4821
 
 
 def test_a_deny_returns_no_password(tmp_path):
-    store = tmp_path / "latch-admin.cred"
-    store.write_text("sealed")
-    fake = Fake(procs=good_procs(), store=str(store), reply={"decision": "deny"})
+    fake = Fake(procs=good_procs(), reply={"decision": "deny"})
 
     reply = ask(fake)
 
@@ -106,6 +111,34 @@ def test_another_user_may_not_ask(tmp_path):
 def test_the_caller_must_be_our_askpass(tmp_path):
     procs = good_procs()
     procs[900] = latch_admin.Proc(exe="/bin/bash", ppid=4821, argv=["bash"], cwd="/home")
+    fake = Fake(procs=procs)
+
+    assert ask(fake) == {"ok": False, "code": "not-sudo"}
+
+
+def test_a_script_run_by_its_interpreter_is_accepted(tmp_path):
+    # sudo runs the shebang line, so /proc/<pid>/exe is python and the script
+    # path sits in the command line.
+    procs = good_procs()
+    procs[900] = latch_admin.Proc(
+        exe="/usr/bin/python3.12",
+        ppid=4821,
+        argv=["/usr/bin/python3.12", ASKPASS, "[sudo] password for aljayz:"],
+        cwd="/home/aljayz/project",
+    )
+    fake = Fake(procs=procs)
+
+    assert ask(fake) == {"ok": True, "password": "hunter2"}
+
+
+def test_another_script_is_refused(tmp_path):
+    procs = good_procs()
+    procs[900] = latch_admin.Proc(
+        exe="/usr/bin/python3.12",
+        ppid=4821,
+        argv=["/usr/bin/python3.12", "/tmp/other-script", "prompt"],
+        cwd="/home/aljayz/project",
+    )
     fake = Fake(procs=procs)
 
     assert ask(fake) == {"ok": False, "code": "not-sudo"}
@@ -144,41 +177,33 @@ def test_a_bad_request_is_refused():
     assert latch_admin.handle({"action": "askpass", "pid": True}, fake.deps())["code"] == "not-sudo"
 
 
-def test_a_missing_store_answers_no_store(tmp_path):
-    fake = Fake(procs=good_procs(), store=str(tmp_path / "missing.cred"))
+def test_an_allow_without_a_password_answers_no_password(tmp_path):
+    fake = Fake(procs=good_procs(), reply={"decision": "allow"})
 
-    assert ask(fake) == {"ok": False, "code": "no-store"}
-    assert fake.asked["store"] is False
+    assert ask(fake) == {"ok": False, "code": "no-password"}
 
 
-def test_a_broken_decrypt_answers_no_store(tmp_path):
-    store = tmp_path / "latch-admin.cred"
-    store.write_text("sealed")
-    fake = Fake(procs=good_procs(), store=str(store), secret=None)
+def test_a_broken_password_is_refused(tmp_path):
+    for bad in ("", None, 42, "two\nlines", "x" * 2000):
+        fake = Fake(procs=good_procs(), reply={"decision": "allow", "password": bad})
 
-    assert ask(fake) == {"ok": False, "code": "no-store"}
+        assert ask(fake) == {"ok": False, "code": "no-password"}
 
 
 def test_a_long_command_is_refused(tmp_path):
-    store = tmp_path / "latch-admin.cred"
-    store.write_text("sealed")
     many = ["sudo"] + [f"a{n}" for n in range(70)]
-    fake = Fake(procs=good_procs(argv=many), store=str(store))
+    fake = Fake(procs=good_procs(argv=many))
 
     assert ask(fake) == {"ok": False, "code": "not-sudo"}
 
 
 def test_a_command_outside_a_folder_is_refused(tmp_path):
-    store = tmp_path / "latch-admin.cred"
-    store.write_text("sealed")
-    fake = Fake(procs=good_procs(cwd="relative"), store=str(store))
+    fake = Fake(procs=good_procs(cwd="relative"))
 
     assert ask(fake) == {"ok": False, "code": "not-sudo"}
 
 
 def test_a_dead_daemon_answers_unavailable(tmp_path):
-    store = tmp_path / "latch-admin.cred"
-    store.write_text("sealed")
-    fake = Fake(procs=good_procs(), store=str(store), reply={"decision": "unavailable"})
+    fake = Fake(procs=good_procs(), reply={"decision": "unavailable"})
 
     assert ask(fake) == {"ok": False, "code": "unavailable"}

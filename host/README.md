@@ -26,6 +26,7 @@ Python 3 and the standard library, nothing else. The daemon binds
 | GET    | `/approvals` | bearer | Sudo requests that wait for the phone, and the live window |
 | POST   | `/approvals/allow` | bearer | Allows one by `id`, JSON `minutes` 0 or 5 |
 | POST   | `/approvals/deny` | bearer | Denies one by `id` |
+| POST   | `/approvals/cancel` | bearer | Ends the five-minute window now |
 
 ## Login from the phone
 
@@ -63,12 +64,11 @@ Three parts:
    `/approvals` lists the live requests; the app polls it every 3 s while the
 dashboard is open.
 
-The password lives in a `systemd-creds` store that only root can decrypt:
-
-```bash
-read -rsp 'sudo password: ' PW; printf '%s' "$PW" | sudo systemd-creds encrypt \
-  --name=latch-admin - /etc/credstore/latch-admin.cred; unset PW
-```
+The sudo password lives on the phone, in the Android Keystore, and the laptop
+keeps no copy. An allow carries the password with it, the helper holds it in
+memory only for that one request, and sudo reads it from the helper. A
+five-minute window keeps one copy in the daemon's memory until the window ends.
+No window, no password in memory.
 
 `/etc/sudoers.d/latch-admin` holds two lines, mode 0440, so sudo asks every time
 and Latch owns the window:

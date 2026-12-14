@@ -106,20 +106,23 @@ class FakeAdmin:
     """A queue that answers without a phone, and records what it was asked."""
 
     def __init__(self, pending=None):
-        self.store_seen = None
         self.pending = pending or []
         self.allowed = None
         self.denied = []
+        self.cancelled = 0
+        self.asked = None
 
     def pending_state(self):
         return {"pending": self.pending, "window": None}
 
-    def allow(self, request_id, minutes):
+    def allow(self, request_id, minutes, password):
         if isinstance(minutes, bool) or minutes not in (0, 5):
             raise app.admin_module.AdminError("invalid", "minutes must be 0 or 5")
+        if not password:
+            raise app.admin_module.AdminError("invalid", "the admin password is missing")
         if request_id != "abc":
             raise app.admin_module.AdminError("not-found", "this request expired")
-        self.allowed = (request_id, minutes)
+        self.allowed = (request_id, minutes, password)
         return {"id": request_id, "state": "allowed-once"}
 
     def deny(self, request_id):
@@ -128,9 +131,13 @@ class FakeAdmin:
         self.denied.append(request_id)
         return {"id": request_id, "state": "denied"}
 
-    def submit(self, user, argv, cwd, store=True):
-        self.store_seen = store
-        return {"decision": "allow"}
+    def cancel_window(self):
+        self.cancelled += 1
+        return {"ok": True, "window": None}
+
+    def submit(self, user, argv, cwd):
+        self.asked = (user, argv, cwd)
+        return {"decision": "allow", "password": "hunter2"}
 
     def close(self):
         pass
@@ -581,13 +588,12 @@ def test_admin_is_off_until_the_host_turns_it_on():
         server.server_close()
 
     assert body["adminEnabled"] is False
-    assert body["adminStore"] is None
     assert hidden[0] == 403
     assert hidden[1]["code"] == "admin-disabled"
 
 
 def test_approvals_lists_the_requests():
-    pending = [{"id": "abc", "argv": ["sudo", "id"], "cwd": "/home/aljayz", "store": True}]
+    pending = [{"id": "abc", "argv": ["sudo", "id"], "cwd": "/home/aljayz"}]
     server, port = start(FakeScreen(), admin=FakeAdmin(pending=pending), allow_admin=True)
     try:
         status, body = request(port, "GET", "/approvals", token="s3cret")
@@ -605,7 +611,11 @@ def test_allow_five_minutes_reaches_the_queue():
     server, port = start(FakeScreen(), admin=admin, allow_admin=True)
     try:
         status, body = request(
-            port, "POST", "/approvals/allow", token="s3cret", body={"id": "abc", "minutes": 5}
+            port,
+            "POST",
+            "/approvals/allow",
+            token="s3cret",
+            body={"id": "abc", "minutes": 5, "password": "hunter2"},
         )
     finally:
         server.shutdown()
@@ -613,7 +623,7 @@ def test_allow_five_minutes_reaches_the_queue():
 
     assert status == 200
     assert body["ok"] is True
-    assert admin.allowed == ("abc", 5)
+    assert admin.allowed == ("abc", 5, "hunter2")
 
 
 def test_allow_rejects_another_duration():
@@ -621,7 +631,11 @@ def test_allow_rejects_another_duration():
     server, port = start(FakeScreen(), admin=admin, allow_admin=True)
     try:
         status, body = request(
-            port, "POST", "/approvals/allow", token="s3cret", body={"id": "abc", "minutes": 3}
+            port,
+            "POST",
+            "/approvals/allow",
+            token="s3cret",
+            body={"id": "abc", "minutes": 3, "password": "hunter2"},
         )
     finally:
         server.shutdown()
@@ -646,6 +660,29 @@ def test_deny_an_unknown_id_is_404():
     assert body["code"] == "not-found"
 
 
+def test_the_window_can_be_cancelled():
+    admin = FakeAdmin()
+    server, port = start(FakeScreen(), admin=admin, allow_admin=True)
+    try:
+        status, body = request(port, "POST", "/approvals/cancel", token="s3cret", body={})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["window"] is None
+    assert admin.cancelled == 1
+
+
+def test_a_cancel_needs_the_token():
+    server, port = start(FakeScreen(), admin=FakeAdmin(), allow_admin=True)
+    try:
+        assert request(port, "POST", "/approvals/cancel", body={})[0] == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_approvals_need_the_token():
     server, port = start(FakeScreen(), admin=FakeAdmin(), allow_admin=True)
     try:
@@ -655,6 +692,24 @@ def test_approvals_need_the_token():
         server.server_close()
 
 
+def test_the_helper_is_known_by_its_cgroup():
+    unit = "0::/system.slice/system-latch-admin.slice/latch-admin@0-192437-1000.service\n"
+    shell = "0::/user.slice/user-1000.slice/session-3.scope\n"
+    # The user can start a unit with the same name, but not in the system slice.
+    fake = "0::/user.slice/user-1000.slice/user@1000.service/latch-admin@1.service\n"
+
+    assert app.peer_runs_admin_helper(900, read_cgroup=lambda pid: unit) is True
+    assert app.peer_runs_admin_helper(900, read_cgroup=lambda pid: shell) is False
+    assert app.peer_runs_admin_helper(900, read_cgroup=lambda pid: fake) is False
+
+
+def test_a_peer_without_a_cgroup_is_refused():
+    def gone(_pid):
+        raise FileNotFoundError("gone")
+
+    assert app.peer_runs_admin_helper(900, read_cgroup=gone) is False
+
+
 def test_the_admin_helper_reports_what_the_queue_says():
     admin = FakeAdmin()
     service = app.HostService(
@@ -662,12 +717,12 @@ def test_the_admin_helper_reports_what_the_queue_says():
         schedule=FakeSchedule(), admin=admin, allow_admin=True,
     )
     status, body = service.admin_request(
-        {"action": "request", "user": "aljayz", "argv": ["sudo", "id"], "cwd": "/home", "store": True}
+        {"action": "request", "user": "aljayz", "argv": ["sudo", "id"], "cwd": "/home"}
     )
 
     assert status == 200
-    assert body == {"decision": "allow"}
-    assert admin.store_seen is True
+    assert body == {"decision": "allow", "password": "hunter2"}
+    assert admin.asked == ("aljayz", ["sudo", "id"], "/home")
 
 
 def test_the_admin_helper_is_off_when_the_flag_is_off():

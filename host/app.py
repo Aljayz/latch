@@ -163,7 +163,6 @@ class HostService:
             "powerEnabled": self.allow_power,
             "loginSupported": self.login_supported(),
             "adminEnabled": self.allow_admin,
-            "adminStore": getattr(self.admin, "store_seen", None),
         }
         caps = self.boreas()
         if caps is not None:
@@ -401,7 +400,9 @@ class HostService:
         if blocked:
             return blocked
         try:
-            request = self.admin.allow(payload.get("id"), payload.get("minutes", 0))
+            request = self.admin.allow(
+                payload.get("id"), payload.get("minutes", 0), payload.get("password")
+            )
         except admin_module.AdminError as exc:
             return self._admin_error(exc)
         log.warning("admin request allowed (%s minutes) from the phone", payload.get("minutes", 0))
@@ -418,6 +419,15 @@ class HostService:
         log.warning("admin request denied from the phone")
         return 200, {"ok": True, "request": request}
 
+    def cancel_window(self) -> tuple[int, dict]:
+        """End the five-minute allow window before its time runs out."""
+        blocked = self._admin_blocked()
+        if blocked:
+            return blocked
+        reply = self.admin.cancel_window()
+        log.warning("the sudo allow window was stopped from the phone")
+        return 200, reply
+
     def _admin_error(self, exc: admin_module.AdminError) -> tuple[int, dict]:
         status = 404 if exc.code == "not-found" else 409 if exc.code == "decided" else 400
         return status, {"error": str(exc), "code": exc.code}
@@ -429,7 +439,7 @@ class HostService:
         user = payload.get("user")
         if not isinstance(user, str) or not user:
             return 400, {"error": "the user is missing", "code": "invalid"}
-        reply = self.admin.submit(user, payload.get("argv"), payload.get("cwd"), bool(payload.get("store")))
+        reply = self.admin.submit(user, payload.get("argv"), payload.get("cwd"))
         return 200, reply
 
     def time(self) -> tuple[int, dict]:
@@ -659,7 +669,7 @@ class LatchHandler(BaseHTTPRequestHandler):
                 return
             self._send(*self.service.login(payload))
             return
-        if path in ("/approvals/allow", "/approvals/deny"):
+        if path in ("/approvals/allow", "/approvals/deny", "/approvals/cancel"):
             if not self._require_auth():
                 return
             if len(body) > 8 * 1024:
@@ -675,8 +685,10 @@ class LatchHandler(BaseHTTPRequestHandler):
                 return
             if path == "/approvals/allow":
                 self._send(*self.service.approve(payload))
-            else:
+            elif path == "/approvals/deny":
                 self._send(*self.service.deny(payload))
+            else:
+                self._send(*self.service.cancel_window())
             return
         if path in ("/tuning", "/media", "/schedule", "/schedule/cancel"):
             if not self._require_auth():
@@ -728,6 +740,34 @@ class UnixHTTPServer(ThreadingHTTPServer):
         os.chmod(self.server_address, 0o600)
 
 
+# The unit the root helper runs in, as its cgroup names it.
+ADMIN_UNIT_MARK = "latch-admin@"
+# User units live under user.slice, so they cannot fake the mark by name.
+ADMIN_SLICE_MARK = "system.slice"
+
+
+def _read_cgroup(pid: int) -> str:
+    return Path(f"/proc/{pid}/cgroup").read_text()
+
+
+def peer_runs_admin_helper(pid: int, read_cgroup=None) -> bool:
+    """True when the peer runs in the systemd unit only root can start.
+
+    The daemon runs as the desktop user, and on some machines that user manager
+    lives in its own user namespace. There host root reads as uid 65534, so a
+    uid test refuses a real root helper. The cgroup is the reliable mark: only
+    systemd writes it, and it names the unit inside the system slice. A user
+    can start a unit called latch-admin@ too, but that unit lands under
+    user.slice, so the slice is part of the test.
+    """
+    reader = read_cgroup or _read_cgroup
+    try:
+        text = reader(pid)
+    except OSError:
+        return False
+    return ADMIN_UNIT_MARK in text and ADMIN_SLICE_MARK in text
+
+
 class AdminHandler(LatchHandler):
     """The listener the root helper uses: Unix socket only, root peer only."""
 
@@ -735,21 +775,27 @@ class AdminHandler(LatchHandler):
         # A Unix socket has no address, and the base class would crash on one.
         log.info("admin helper - %s", fmt % args)
 
-    def _peer_uid(self) -> int | None:
+    def _peer(self) -> tuple[int, int, int] | None:
         try:
             raw = self.connection.getsockopt(
                 socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
             )
         except OSError:
             return None
-        _pid, uid, _gid = struct.unpack("3i", raw)
-        return uid
+        return struct.unpack("3i", raw)
 
     def do_GET(self) -> None:  # noqa: N802 - the base class names it this way
         self._send(404, {"error": "not found", "code": "not_found"})
 
     def do_POST(self) -> None:  # noqa: N802 - the base class names it this way
-        if self._peer_uid() != 0:
+        peer = self._peer()
+        if peer is None:
+            self._send(403, {"error": "the admin helper must run as root", "code": "forbidden"})
+            return
+        pid, uid, gid = peer
+        allowed = peer_runs_admin_helper(pid)
+        if not allowed:
+            log.info("admin helper refused: pid %s uid %s gid %s is not the unit", pid, uid, gid)
             self._send(403, {"error": "the admin helper must run as root", "code": "forbidden"})
             return
         path = self.path.split("?")[0]

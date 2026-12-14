@@ -33,6 +33,8 @@ WINDOW_SECONDS = 300.0
 DECIDED_TTL = 120.0
 MAX_ARGS = 64
 MAX_BYTES = 4096
+# The phone sends the password with an allow, so this is the only copy.
+MAX_PASSWORD = 1024
 
 ALLOWED_MINUTES = (0, 5)
 
@@ -71,6 +73,15 @@ def fingerprint(argv: list[str], cwd: str, user: str) -> str:
     return hashlib.sha256(joined.encode("utf-8", "replace")).hexdigest()
 
 
+def valid_password(value: object) -> bool:
+    """A password the helper may hand to sudo."""
+    if not isinstance(value, str) or not value:
+        return False
+    if len(value.encode("utf-8", "replace")) > MAX_PASSWORD:
+        return False
+    return "\n" not in value and "\r" not in value
+
+
 def valid_command(argv: object, cwd: object) -> bool:
     """A command this host is willing to show and release a password for."""
     if not isinstance(argv, list) or not argv or len(argv) > MAX_ARGS:
@@ -91,7 +102,6 @@ class Request:
     user: str
     argv: list[str]
     cwd: str
-    store: bool
     fingerprint: str
     created: float
     expires: float
@@ -107,7 +117,6 @@ class Request:
             "user": self.user,
             "argv": list(self.argv),
             "cwd": self.cwd,
-            "store": self.store,
             "state": self.state,
             "secondsLeft": max(0, int(round(self.expires - now))),
             "createdAt": self.created_at,
@@ -141,7 +150,6 @@ class Audit:
                         "argv": list(request.argv),
                         "cwd": request.cwd,
                         "fingerprint": request.fingerprint,
-                        "store": request.store,
                     }
                 )
             record.update(extra)
@@ -216,8 +224,10 @@ class Queue:
         self._hits: list[float] = []
         self._window_until = 0.0
         self._window_user: str | None = None
-        # True or False once a root helper reported it, else None.
-        self.store_seen: bool | None = None
+        # The password the phone sent, held only while a request waits for it.
+        self._secrets: dict[str, str] = {}
+        # A five-minute window keeps one password in memory until it ends.
+        self._window_password: str | None = None
 
     # -- the root helper side -------------------------------------------
 
@@ -226,7 +236,6 @@ class Queue:
         user: str,
         argv: object,
         cwd: object,
-        store: bool = True,
         timeout: float = REQUEST_TTL,
     ) -> dict:
         """Show one request to the phone and wait for the answer."""
@@ -238,17 +247,20 @@ class Queue:
 
         with self._cond:
             now = self._now()
-            self.store_seen = bool(store)
             self._sweep(now)
             now = self._now()
 
-            if self._window_live(user, now):
-                request = self._new(user, list(argv), str(cwd), store, now)
+            if self._window_live(user, now) and self._window_password:
+                request = self._new(user, list(argv), str(cwd), now)
                 request.state = "allowed-window"
                 request.decided_by = "window"
                 request.decided_at = now
                 self.audit.write("allowed-window", request, decidedBy="window")
-                return {"decision": "allow", "request": request.public(now)}
+                return {
+                    "decision": "allow",
+                    "password": self._window_password,
+                    "request": request.public(now),
+                }
 
             if not self._rate_ok(now):
                 self.audit.write("rate-limited", user=user, argv=list(argv), cwd=str(cwd))
@@ -262,7 +274,7 @@ class Queue:
                 if len(self._pending) >= PENDING_LIMIT:
                     self.audit.write("busy", user=user, argv=list(argv), cwd=str(cwd))
                     return {"decision": "busy"}
-                request = self._new(user, list(argv), str(cwd), store, now)
+                request = self._new(user, list(argv), str(cwd), now)
                 self._pending[request.id] = request
                 self._hits.append(now)
                 self.audit.write("pending", request)
@@ -276,10 +288,15 @@ class Queue:
                 self._cond.wait(left)
             if request.state == "pending":
                 self._expire(request, self._now())
-            return {
+            # The password goes with the answer, once, and is then gone.
+            password = self._secrets.pop(request.id, None)
+            reply = {
                 "decision": _decision(request.state),
                 "request": request.public(self._now()),
             }
+            if password is not None:
+                reply["password"] = password
+            return reply
 
     # -- the phone side --------------------------------------------------
 
@@ -296,16 +313,20 @@ class Queue:
                 "window": window,
             }
 
-    def allow(self, request_id: object, minutes: object) -> dict:
+    def allow(self, request_id: object, minutes: object, password: object) -> dict:
         if isinstance(minutes, bool) or minutes not in ALLOWED_MINUTES:
             raise AdminError("invalid", "minutes must be 0 or 5")
+        if not valid_password(password):
+            raise AdminError("invalid", "the admin password is missing or unusable")
         with self._cond:
             request = self._find(request_id)
             now = self._now()
+            self._secrets[request.id] = str(password)
             if minutes == 5:
                 request.state = "allowed-window"
                 self._window_until = now + WINDOW_SECONDS
                 self._window_user = request.user
+                self._window_password = str(password)
             else:
                 request.state = "allowed-once"
             request.decided_by = "phone"
@@ -315,6 +336,21 @@ class Queue:
             self._cond.notify_all()
             return request.public(self._now())
 
+    def cancel_window(self) -> dict:
+        """End the five-minute window now, so the next request waits again.
+
+        This takes nothing back from a command that already ran. It only stops
+        the standing allowance, and drops the password that went with it.
+        """
+        with self._cond:
+            live = self._window_live(None, self._now())
+            self._window_until = 0.0
+            self._window_user = None
+            self._window_password = None
+            if live:
+                self.audit.write("window-cancelled", decidedBy="phone")
+            return {"ok": True, "window": None}
+
     def deny(self, request_id: object) -> dict:
         with self._cond:
             request = self._find(request_id)
@@ -322,6 +358,7 @@ class Queue:
             request.state = "denied"
             request.decided_by = "phone"
             request.decided_at = now
+            self._secrets.pop(request.id, None)
             self._finish(request, now)
             self.audit.write("denied", request, decidedBy="phone")
             self._cond.notify_all()
@@ -329,13 +366,12 @@ class Queue:
 
     # -- internals -------------------------------------------------------
 
-    def _new(self, user: str, argv: list[str], cwd: str, store: bool, now: float) -> Request:
+    def _new(self, user: str, argv: list[str], cwd: str, now: float) -> Request:
         return Request(
             id=secrets.token_hex(16),
             user=user,
             argv=argv,
             cwd=cwd,
-            store=bool(store),
             fingerprint=fingerprint(argv, cwd, user),
             created=now,
             expires=now + REQUEST_TTL,
@@ -359,11 +395,14 @@ class Queue:
         request.state = "expired"
         request.decided_by = "timer"
         request.decided_at = now
+        self._secrets.pop(request.id, None)
         self._finish(request, now)
         self.audit.write("expired", request, decidedBy="timer")
         self._cond.notify_all()
 
     def _sweep(self, now: float) -> None:
+        if self._window_password is not None and not self._window_live(None, now):
+            self._window_password = None
         for request in list(self._pending.values()):
             if request.state == "pending" and now >= request.expires:
                 self._expire(request, now)
@@ -388,6 +427,8 @@ class Queue:
     def close(self) -> None:
         """Release every waiter, so a shutdown leaves no thread behind."""
         with self._cond:
+            self._secrets.clear()
+            self._window_password = None
             for request in list(self._pending.values()):
                 if request.state == "pending":
                     request.state = "expired"

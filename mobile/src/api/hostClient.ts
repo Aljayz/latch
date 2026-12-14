@@ -235,15 +235,29 @@ export type ApprovalResult = {
   request: AdminRequest;
 };
 
-/** Allow one request once, or for the next five minutes. */
+/**
+ * Allow one request once, or for the next five minutes.
+ *
+ * The password is the one sudo will use. The laptop keeps no copy, so it has to
+ * travel with the allow.
+ */
 export function allowApproval(
   config: HostConfig,
   id: string,
   minutes: 0 | 5,
+  password: string,
 ): Promise<ApprovalResult> {
   return request<ApprovalResult>(config, '/approvals/allow', {
     method: 'POST',
-    body: { id, minutes },
+    body: { id, minutes, password },
+  });
+}
+
+/** End the five-minute allow window now. The next command asks the phone again. */
+export function cancelWindow(config: HostConfig): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(config, '/approvals/cancel', {
+    method: 'POST',
+    body: {},
   });
 }
 

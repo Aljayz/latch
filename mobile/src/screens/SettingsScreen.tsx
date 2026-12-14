@@ -44,6 +44,7 @@ import { nodeView } from '../network/tailnetView';
 import { hasDeviceLock, requireDeviceUnlock } from '../security/deviceAuth';
 import { resolveLockOn } from '../security/lockView';
 import { loadAdminAlerts, saveAdminAlerts } from '../storage/adminAlerts';
+import { clearAdminKey, loadAdminKey, saveAdminKey } from '../storage/adminKey';
 import { clearHostConfig, saveHostConfig } from '../storage/credentials';
 import { loadAppLock, saveAppLock } from '../storage/appLock';
 import { clearPhoneKey, loadPhoneKey } from '../storage/phoneKey';
@@ -104,7 +105,7 @@ export function SettingsScreen({
   const [token, setToken] = useState(initial?.token ?? '');
   const [label, setLabel] = useState(initial?.label ?? '');
   const [showToken, setShowToken] = useState(false);
-  const [sheet, setSheet] = useState<'details' | 'guide' | null>(null);
+  const [sheet, setSheet] = useState<'details' | 'guide' | 'admin' | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -119,6 +120,11 @@ export function SettingsScreen({
   const [adminAlerts, setAdminAlerts] = useState(true);
   /** The laptop's own flag, for the row's note. Null until it answers. */
   const [adminEnabled, setAdminEnabled] = useState<boolean | null>(null);
+  /** True when this phone holds the sudo password an allow sends. */
+  const [adminKeySaved, setAdminKeySaved] = useState(false);
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [savingAdminKey, setSavingAdminKey] = useState(false);
   const [removingLogin, setRemovingLogin] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [nodeBusy, setNodeBusy] = useState(false);
@@ -145,6 +151,13 @@ export function SettingsScreen({
       .then((on) => {
         if (active) {
           setAdminAlerts(on);
+        }
+      })
+      .catch(() => undefined);
+    loadAdminKey()
+      .then((key) => {
+        if (active) {
+          setAdminKeySaved(key !== null);
         }
       })
       .catch(() => undefined);
@@ -213,6 +226,53 @@ export function SettingsScreen({
         },
       },
     ]);
+  };
+
+  /** Save the sudo password on this phone. The laptop keeps no copy. */
+  const saveAdminPassword = async () => {
+    setError(null);
+    setNotice(null);
+    if (!adminPassword) {
+      setError('Type the sudo password first.');
+      return;
+    }
+    const check = await requireDeviceUnlock('Save the admin password');
+    if (!check.ok) {
+      if (!check.cancelled) {
+        setError(check.message);
+      }
+      return;
+    }
+    setSavingAdminKey(true);
+    try {
+      await saveAdminKey(adminPassword);
+      setAdminKeySaved(true);
+      setAdminPassword('');
+      setShowAdminPassword(false);
+      setSheet(null);
+      setNotice('The sudo password is saved on this phone. The laptop keeps no copy.');
+    } catch {
+      setError('This phone could not save the sudo password.');
+    } finally {
+      setSavingAdminKey(false);
+    }
+  };
+
+  const removeAdminPassword = async () => {
+    setError(null);
+    setNotice(null);
+    setSavingAdminKey(true);
+    try {
+      await clearAdminKey();
+      setAdminKeySaved(false);
+      setAdminPassword('');
+      setSheet(null);
+      setNotice('The sudo password is gone from this phone.');
+    } catch {
+      setError('This phone could not remove the sudo password.');
+    } finally {
+      setSavingAdminKey(false);
+    }
   };
 
   /** Show or hide admin requests on this phone. The laptop keeps its own flag. */
@@ -581,6 +641,17 @@ export function SettingsScreen({
             value={adminAlerts}
             onValueChange={(next) => void setShowAdmin(next)}
           />
+          <SettingRow
+            icon={<KeyRound size={18} color={colors.fog400} />}
+            title="sudo password"
+            subtitle={
+              adminKeySaved
+                ? 'Saved on this phone. The laptop keeps no copy.'
+                : 'Needed before an allow can reach the laptop'
+            }
+            onPress={() => setSheet('admin')}
+            accessibilityLabel="Open the sudo password"
+          />
           {hasSavedLogin ? (
             <SettingRow
               icon={<Smartphone size={18} color={colors.fog400} />}
@@ -704,6 +775,62 @@ export function SettingsScreen({
             loading={testing}
           />
         </View>
+      </SettingSheet>
+
+      <SettingSheet
+        visible={sheet === 'admin'}
+        title="sudo password"
+        onClose={() => setSheet(null)}
+      >
+        <Text className="text-[13px] leading-5 text-fog-400">
+          Latch sends this password to the laptop only after you allow a command on the phone. It
+          stays in the Android Keystore, and the laptop keeps no copy.
+        </Text>
+
+        <Text className="mt-4 text-[11px] uppercase tracking-[2px] text-fog-500">Password</Text>
+        <View className="mt-2 flex-row items-center rounded-2xl border border-ink-700 bg-ink-900 pr-2">
+          <TextInput
+            value={adminPassword}
+            onChangeText={setAdminPassword}
+            placeholder={adminKeySaved ? 'saved. Type to replace it' : 'the password sudo asks for'}
+            placeholderTextColor={colors.fog500}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry={!showAdminPassword}
+            className="flex-1 px-4 py-3.5 text-sm text-fog-100"
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={showAdminPassword ? 'Hide the password' : 'Show the password'}
+            onPress={() => setShowAdminPassword((value) => !value)}
+            className="h-10 w-10 items-center justify-center"
+          >
+            {showAdminPassword ? (
+              <EyeOff size={18} color={colors.fog400} />
+            ) : (
+              <Eye size={18} color={colors.fog400} />
+            )}
+          </Pressable>
+        </View>
+
+        <View className="mt-5">
+          <ActionButton
+            label="Save"
+            onPress={() => void saveAdminPassword()}
+            loading={savingAdminKey}
+            disabled={savingAdminKey}
+          />
+        </View>
+        {adminKeySaved ? (
+          <View className="mt-3">
+            <ActionButton
+              label="Remove the saved password"
+              onPress={() => void removeAdminPassword()}
+              variant="ghost"
+              disabled={savingAdminKey}
+            />
+          </View>
+        ) : null}
       </SettingSheet>
 
       <SettingSheet

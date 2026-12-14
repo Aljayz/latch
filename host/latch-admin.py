@@ -23,7 +23,6 @@ import logging
 import os
 import socket
 import struct
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +30,6 @@ from typing import Callable
 
 USER = os.environ.get("LATCH_ADMIN_USER", "aljayz")
 ASKPASS = os.environ.get("LATCH_ADMIN_ASKPASS", "/usr/local/bin/latch-askpass")
-STORE = Path(os.environ.get("LATCH_ADMIN_STORE", "/etc/credstore/latch-admin.cred"))
 DAEMON_SOCKET = os.environ.get(
     "LATCH_ADMIN_DAEMON_SOCKET",
     str(Path.home() / ".local/state/latchd/admin.sock"),
@@ -43,7 +41,7 @@ MAX_ARGS = 64
 MAX_BYTES = 4096
 MAX_PASSWORD = 1024
 ASK_TIMEOUT = 56.0
-COMMAND_TIMEOUT = 4.0
+
 
 log = logging.getLogger("latch-admin")
 
@@ -115,14 +113,37 @@ def askpass_owner() -> tuple[int, int] | None:
     return info.st_uid, info.st_mode
 
 
+def http_request(payload: dict) -> bytes:
+    """One HTTP request for the daemon's helper socket."""
+    body = json.dumps(payload).encode()
+    head = (
+        "POST /admin/request HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    )
+    return head.encode() + body
+
+
+def http_json(raw: bytes) -> dict:
+    """The JSON body of one HTTP reply, or an empty dict."""
+    _, _, body = raw.partition(b"\r\n\r\n")
+    try:
+        reply = json.loads(body or b"{}")
+    except ValueError:
+        return {}
+    return reply if isinstance(reply, dict) else {}
+
+
 def ask_daemon(payload: dict) -> dict:
     """Send the request to the daemon and wait for the phone's answer."""
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(ASK_TIMEOUT)
     try:
         sock.connect(DAEMON_SOCKET)
-        sock.sendall(json.dumps(payload).encode() + b"\n")
-        sock.shutdown(socket.SHUT_WR)
+        sock.sendall(http_request(payload))
         chunks = []
         while True:
             chunk = sock.recv(4096)
@@ -133,35 +154,8 @@ def ask_daemon(payload: dict) -> dict:
         return {"decision": "unavailable"}
     finally:
         sock.close()
-    try:
-        reply = json.loads(b"".join(chunks) or b"{}")
-    except ValueError:
-        return {"decision": "unavailable"}
-    return reply if isinstance(reply, dict) else {"decision": "unavailable"}
-
-
-def decrypt() -> str | None:
-    """Read the stored password, or None when it is missing or unusable."""
-    try:
-        proc = subprocess.run(
-            ["systemd-creds", "decrypt", "--name=latch-admin", str(STORE), "-"],
-            capture_output=True,
-            timeout=COMMAND_TIMEOUT,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    raw = proc.stdout[: MAX_PASSWORD + 1]
-    if len(raw) > MAX_PASSWORD:
-        return None
-    text = raw.decode("utf-8", "replace")
-    if text.endswith("\n"):
-        text = text[:-1]
-    if not text or "\n" in text or "\r" in text:
-        return None
-    return text
+    reply = http_json(b"".join(chunks))
+    return reply or {"decision": "unavailable"}
 
 
 @dataclass
@@ -170,13 +164,11 @@ class Deps:
 
     user: str = USER
     askpass: str = ASKPASS
-    store: Path = STORE
     uid: int | None = None
     proc: Callable[[int], Proc | None] = field(default=read_proc)
     peer: Callable[[], int | None] = field(default=peer_uid)
     owner: Callable[[], tuple[int, int] | None] = field(default=askpass_owner)
     ask: Callable[[dict], dict] = field(default=ask_daemon)
-    decrypt: Callable[[], str | None] = field(default=decrypt)
 
 
 def _same_file(one: str, other: str) -> bool:
@@ -184,6 +176,23 @@ def _same_file(one: str, other: str) -> bool:
         return os.path.realpath(one) == os.path.realpath(other)
     except OSError:  # pragma: no cover - defensive
         return False
+
+
+def _runs_askpass(caller: Proc, askpass: str) -> bool:
+    """True when this process is our askpass program.
+
+    `latch-askpass` is a Python script with a shebang, so sudo starts the
+    interpreter and `/proc/<pid>/exe` is that interpreter. The script path is
+    then the second word of the command line.
+    """
+    if _same_file(caller.exe, askpass):
+        return True
+    if len(caller.argv) < 2:
+        return False
+    script = caller.argv[1]
+    if not script.startswith("/"):
+        script = os.path.join(caller.cwd, script)
+    return _same_file(script, askpass)
 
 
 def handle(request: object, deps: Deps | None = None) -> dict:
@@ -206,7 +215,7 @@ def handle(request: object, deps: Deps | None = None) -> dict:
         return {"ok": False, "code": "not-sudo"}
 
     caller = deps.proc(pid)
-    if caller is None or not _same_file(caller.exe, deps.askpass):
+    if caller is None or not _runs_askpass(caller, deps.askpass):
         return {"ok": False, "code": "not-sudo"}
 
     # 3. That program is a child of sudo, and sudo holds the real command.
@@ -219,7 +228,6 @@ def handle(request: object, deps: Deps | None = None) -> dict:
     if total > MAX_BYTES:
         return {"ok": False, "code": "not-sudo"}
 
-    store = deps.store.exists()
     reply = deps.ask(
         {
             "action": "request",
@@ -227,19 +235,26 @@ def handle(request: object, deps: Deps | None = None) -> dict:
             "argv": parent.argv,
             "cwd": parent.cwd,
             "sudoPid": caller.ppid,
-            "store": store,
         }
     )
     decision = reply.get("decision") if isinstance(reply, dict) else None
     if decision != "allow":
         return {"ok": False, "code": str(decision or "unavailable")}
-    if not store:
-        return {"ok": False, "code": "no-store"}
 
-    password = deps.decrypt()
-    if password is None:
-        return {"ok": False, "code": "no-store"}
+    # The phone sent the password with its allow. Keep it in memory only.
+    password = reply.get("password") if isinstance(reply, dict) else None
+    if not usable(password):
+        return {"ok": False, "code": "no-password"}
     return {"ok": True, "password": password}
+
+
+def usable(password: object) -> bool:
+    """A password sudo will accept on its input line."""
+    if not isinstance(password, str) or not password:
+        return False
+    if len(password.encode("utf-8", "replace")) > MAX_PASSWORD:
+        return False
+    return "\n" not in password and "\r" not in password
 
 
 def main() -> int:

@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { allowApproval, denyApproval, describeError, fetchApprovals } from '../api/hostClient';
+import {
+  allowApproval,
+  cancelWindow as cancelWindowOnHost,
+  denyApproval,
+  describeError,
+  fetchApprovals,
+} from '../api/hostClient';
 import { requireDeviceUnlock } from '../security/deviceAuth';
 import { loadAdminAlerts } from '../storage/adminAlerts';
+import { loadAdminKey } from '../storage/adminKey';
 import type { AdminRequest, HostConfig } from '../types';
 
 /** One poll per 3 s. The card must appear while the person is looking. */
@@ -16,18 +23,26 @@ export type AdminDecision = 'allow-once' | 'allow-window' | 'deny';
 export type Approvals = {
   pending: AdminRequest[];
   windowSeconds: number | null;
+  /** True when this phone holds the sudo password an allow needs. */
+  hasPassword: boolean;
   busy: AdminDecision | null;
   result: string | null;
   error: string | null;
+  /** True while the phone is ending the five-minute window. */
+  cancelling: boolean;
   decide: (decision: AdminDecision, request: AdminRequest) => void;
+  /** End the five-minute window now, before its time runs out. */
+  cancelWindow: () => void;
 };
 
-const EMPTY: Omit<Approvals, 'decide'> = {
+const EMPTY: Omit<Approvals, 'decide' | 'cancelWindow'> = {
   pending: [],
   windowSeconds: null,
+  hasPassword: false,
   busy: null,
   result: null,
   error: null,
+  cancelling: false,
 };
 
 const RESULT_TEXT: Record<AdminDecision, string> = {
@@ -59,6 +74,13 @@ export function useApprovals(config: HostConfig, enabled: boolean): Approvals {
         }
       })
       .catch(() => undefined);
+    loadAdminKey()
+      .then((key) => {
+        if (mounted.current) {
+          setState((current) => ({ ...current, hasPassword: key !== null }));
+        }
+      })
+      .catch(() => undefined);
     return () => {
       mounted.current = false;
       if (resultTimer.current) {
@@ -77,6 +99,9 @@ export function useApprovals(config: HostConfig, enabled: boolean): Approvals {
         ...current,
         pending: reply.pending,
         windowSeconds: reply.window?.secondsLeft ?? null,
+        // A good poll means the host is talking to us again, and a failure
+        // from an earlier request no longer helps anyone.
+        error: current.busy ? current.error : null,
       }));
     } catch {
       // A missed poll is not worth a message. The next one is 3 s away.
@@ -102,25 +127,37 @@ export function useApprovals(config: HostConfig, enabled: boolean): Approvals {
   const decide = useCallback(
     (decision: AdminDecision, request: AdminRequest) => {
       void (async () => {
-        // A locked phone cannot approve anything.
-        const check = await requireDeviceUnlock(
-          decision === 'deny' ? 'Deny the admin request' : 'Allow the admin request',
-        );
-        if (!check.ok) {
-          if (!check.cancelled) {
-            setState((current) => ({ ...current, error: check.message }));
+        // Only an allow unlocks the phone. A deny stops the command and gives
+        // nothing away, so it takes one tap and no biometric prompt.
+        if (decision !== 'deny') {
+          const check = await requireDeviceUnlock('Allow the admin request');
+          if (!check.ok) {
+            if (!check.cancelled) {
+              setState((current) => ({ ...current, error: check.message }));
+            }
+            return;
           }
-          return;
         }
         setState((current) => ({ ...current, busy: decision, error: null }));
         try {
           if (decision === 'deny') {
             await denyApproval(configRef.current, request.id);
           } else {
+            // The laptop keeps no password, so an allow has to carry one.
+            const password = await loadAdminKey();
+            if (!password) {
+              setState((current) => ({
+                ...current,
+                busy: null,
+                error: 'No admin password on this phone. Add it in Settings.',
+              }));
+              return;
+            }
             await allowApproval(
               configRef.current,
               request.id,
               decision === 'allow-window' ? 5 : 0,
+              password,
             );
           }
         } catch (error) {
@@ -157,5 +194,45 @@ export function useApprovals(config: HostConfig, enabled: boolean): Approvals {
     [poll],
   );
 
-  return { ...state, decide };
+  const endWindow = useCallback(() => {
+    void (async () => {
+      // Stopping an allowance grants nothing, so it takes no phone unlock.
+      setState((current) =>
+        current.cancelling ? current : { ...current, cancelling: true, error: null },
+      );
+      try {
+        await cancelWindowOnHost(configRef.current);
+      } catch (error) {
+        if (mounted.current) {
+          setState((current) => ({
+            ...current,
+            cancelling: false,
+            error: describeError(error),
+          }));
+        }
+        return;
+      }
+      if (!mounted.current) {
+        return;
+      }
+      // The window is gone, so the line goes at once, not at the next poll.
+      setState((current) => ({
+        ...current,
+        cancelling: false,
+        windowSeconds: null,
+        result: 'Allow window stopped',
+      }));
+      if (resultTimer.current) {
+        clearTimeout(resultTimer.current);
+      }
+      resultTimer.current = setTimeout(() => {
+        if (mounted.current) {
+          setState((current) => ({ ...current, result: null }));
+        }
+      }, RESULT_MS);
+      void poll();
+    })();
+  }, [poll]);
+
+  return { ...state, decide, cancelWindow: endWindow };
 }

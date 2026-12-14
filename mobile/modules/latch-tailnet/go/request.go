@@ -33,6 +33,11 @@ var allowedPaths = map[string]bool{
 	"/media":           true,
 	"/schedule":        true,
 	"/schedule/cancel": true,
+	// The sudo approval cards: read the queue, then allow or deny one.
+	"/approvals":        true,
+	"/approvals/allow":  true,
+	"/approvals/deny":   true,
+	"/approvals/cancel": true,
 	// Log in at the greeter, with the password or with a passkey.
 	"/login":                          true,
 	"/login/passkey":                  true,

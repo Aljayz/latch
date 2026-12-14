@@ -58,9 +58,9 @@ export function countdownLabel(secondsLeft: number): string {
   return `${secondsLeft} s left`;
 }
 
-/** An allow needs a live request, a stored password, and no other answer running. */
+/** An allow needs a live request and no other answer running. */
 export function allowEnabled(request: AdminRequest | null, busy: boolean): boolean {
-  return request !== null && request.store && !busy;
+  return request !== null && !busy;
 }
 
 /** The window text on the dashboard, in whole minutes. */

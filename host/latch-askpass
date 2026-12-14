@@ -27,7 +27,7 @@ MESSAGES = {
     "disabled": "latch: admin approval is turned off on this host",
     "rate-limited": "latch: too many admin requests, wait a few minutes",
     "busy": "latch: three requests already wait for an answer",
-    "no-store": "latch: no admin password is stored on this laptop",
+    "no-password": "latch: the allow came with no admin password",
 }
 
 

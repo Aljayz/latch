@@ -42,6 +42,18 @@ func TestBuildRequestAcceptsTheControlPaths(t *testing.T) {
 	}
 }
 
+// The sudo cards ask the daemon about one request, so these must pass.
+func TestBuildRequestAcceptsTheAdminPaths(t *testing.T) {
+	paths := []string{"/approvals", "/approvals/allow", "/approvals/deny", "/approvals/cancel"}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			if _, err := buildRequest("POST", "https://mint.tailnet.ts.net"+path, "", `{}`); err != nil {
+				t.Fatalf("buildRequest(%s): %v", path, err)
+			}
+		})
+	}
+}
+
 func TestBuildRequestAcceptsTheLoginPaths(t *testing.T) {
 	paths := []string{
 		"/login",

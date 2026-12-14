@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text } from 'react-native';
 
-type Variant = 'primary' | 'ghost' | 'danger';
+type Variant = 'primary' | 'ghost' | 'quiet' | 'danger';
 
 type Props = {
   label: string;
@@ -15,13 +15,16 @@ type Props = {
 const CONTAINER: Record<Variant, string> = {
   primary: 'bg-mint-400 border-mint-400',
   ghost: 'bg-ink-900 border-ink-700',
+  // A choice the person can take, but not the one the card is asking for.
+  quiet: 'bg-transparent border-ink-800',
   danger: 'bg-ink-900 border-[#5A2A2E]',
 };
 
 const LABEL: Record<Variant, string> = {
-  primary: 'text-ink-950',
-  ghost: 'text-fog-100',
-  danger: 'text-[#F97066]',
+  primary: 'text-base font-semibold text-ink-950',
+  ghost: 'text-base font-semibold text-fog-100',
+  quiet: 'text-[15px] font-medium text-fog-300',
+  danger: 'text-base font-semibold text-[#F97066]',
 };
 
 export function ActionButton({
@@ -50,9 +53,7 @@ export function ActionButton({
       ) : (
         <>
           {icon}
-          <Text className={`text-base font-semibold ${LABEL[variant]} ${icon ? 'ml-2' : ''}`}>
-            {label}
-          </Text>
+          <Text className={`${LABEL[variant]} ${icon ? 'ml-2' : ''}`}>{label}</Text>
         </>
       )}
     </Pressable>
