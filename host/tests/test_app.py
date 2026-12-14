@@ -102,6 +102,40 @@ class FakePower:
         return f"systemctl {'-i ' if force else ''}{action}"
 
 
+class FakeAdmin:
+    """A queue that answers without a phone, and records what it was asked."""
+
+    def __init__(self, pending=None):
+        self.store_seen = None
+        self.pending = pending or []
+        self.allowed = None
+        self.denied = []
+
+    def pending_state(self):
+        return {"pending": self.pending, "window": None}
+
+    def allow(self, request_id, minutes):
+        if isinstance(minutes, bool) or minutes not in (0, 5):
+            raise app.admin_module.AdminError("invalid", "minutes must be 0 or 5")
+        if request_id != "abc":
+            raise app.admin_module.AdminError("not-found", "this request expired")
+        self.allowed = (request_id, minutes)
+        return {"id": request_id, "state": "allowed-once"}
+
+    def deny(self, request_id):
+        if request_id != "abc":
+            raise app.admin_module.AdminError("not-found", "this request expired")
+        self.denied.append(request_id)
+        return {"id": request_id, "state": "denied"}
+
+    def submit(self, user, argv, cwd, store=True):
+        self.store_seen = store
+        return {"decision": "allow"}
+
+    def close(self):
+        pass
+
+
 def start(
     screen,
     token="s3cret",
@@ -110,13 +144,15 @@ def start(
     allow_power=None,
     media=None,
     schedule=None,
+    admin=None,
+    allow_admin=None,
 ):
     service = app.HostService(token, battery_reader=lambda: {
         "present": True, "battery": "BAT0", "capacity": 87,
         "status": "Discharging", "watts": 15.13,
     },         screen=screen, allow_unlock=allow_unlock, power=power or FakePower(),
         allow_power=allow_power, tuning=FakeTuning(), media=media or FakeMedia(),
-        schedule=schedule or FakeSchedule())
+        schedule=schedule or FakeSchedule(), admin=admin, allow_admin=allow_admin)
     server = app.make_server("127.0.0.1", 0, service)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -532,3 +568,116 @@ def test_load_token_from_env_file(tmp_path):
     env_file = tmp_path / "env"
     env_file.write_text('LATCH_TOKEN="abc123"\n')
     assert app.load_token(env_file) == "abc123"
+
+
+def test_admin_is_off_until_the_host_turns_it_on():
+    admin = FakeAdmin()
+    server, port = start(FakeScreen(), admin=admin)
+    try:
+        status, body = request(port, "GET", "/health")
+        hidden = request(port, "GET", "/approvals", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert body["adminEnabled"] is False
+    assert body["adminStore"] is None
+    assert hidden[0] == 403
+    assert hidden[1]["code"] == "admin-disabled"
+
+
+def test_approvals_lists_the_requests():
+    pending = [{"id": "abc", "argv": ["sudo", "id"], "cwd": "/home/aljayz", "store": True}]
+    server, port = start(FakeScreen(), admin=FakeAdmin(pending=pending), allow_admin=True)
+    try:
+        status, body = request(port, "GET", "/approvals", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["pending"][0]["id"] == "abc"
+    assert body["window"] is None
+
+
+def test_allow_five_minutes_reaches_the_queue():
+    admin = FakeAdmin()
+    server, port = start(FakeScreen(), admin=admin, allow_admin=True)
+    try:
+        status, body = request(
+            port, "POST", "/approvals/allow", token="s3cret", body={"id": "abc", "minutes": 5}
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["ok"] is True
+    assert admin.allowed == ("abc", 5)
+
+
+def test_allow_rejects_another_duration():
+    admin = FakeAdmin()
+    server, port = start(FakeScreen(), admin=admin, allow_admin=True)
+    try:
+        status, body = request(
+            port, "POST", "/approvals/allow", token="s3cret", body={"id": "abc", "minutes": 3}
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 400
+    assert body["code"] == "invalid"
+    assert admin.allowed is None
+
+
+def test_deny_an_unknown_id_is_404():
+    server, port = start(FakeScreen(), admin=FakeAdmin(), allow_admin=True)
+    try:
+        status, body = request(
+            port, "POST", "/approvals/deny", token="s3cret", body={"id": "gone"}
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 404
+    assert body["code"] == "not-found"
+
+
+def test_approvals_need_the_token():
+    server, port = start(FakeScreen(), admin=FakeAdmin(), allow_admin=True)
+    try:
+        assert request(port, "GET", "/approvals")[0] == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_admin_helper_reports_what_the_queue_says():
+    admin = FakeAdmin()
+    service = app.HostService(
+        "s3cret", screen=FakeScreen(), tuning=FakeTuning(), media=FakeMedia(),
+        schedule=FakeSchedule(), admin=admin, allow_admin=True,
+    )
+    status, body = service.admin_request(
+        {"action": "request", "user": "aljayz", "argv": ["sudo", "id"], "cwd": "/home", "store": True}
+    )
+
+    assert status == 200
+    assert body == {"decision": "allow"}
+    assert admin.store_seen is True
+
+
+def test_the_admin_helper_is_off_when_the_flag_is_off():
+    admin = FakeAdmin()
+    service = app.HostService(
+        "s3cret", screen=FakeScreen(), tuning=FakeTuning(), media=FakeMedia(),
+        schedule=FakeSchedule(), admin=admin, allow_admin=False,
+    )
+
+    status, body = service.admin_request({"user": "aljayz"})
+
+    assert status == 200
+    assert body == {"decision": "disabled"}

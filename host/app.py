@@ -13,12 +13,15 @@ import json
 import logging
 import os
 import signal
+import socket
+import struct
 import sys
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import admin as admin_module
 import login as login_module
 import media as media_module
 import power as power_module
@@ -79,6 +82,16 @@ def _flag(name: str) -> bool:
     return value not in {"0", "false", "no", "off"}
 
 
+def _flag_off(name: str) -> bool:
+    """An allow switch that stays off until this host turns it on.
+
+    Admin approval releases a password, so it is the one feature that does not
+    switch itself on.
+    """
+    value = os.environ.get(name, "0").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
 class HostService:
     """Route logic, kept free of socket code so the tests can call it directly."""
 
@@ -95,6 +108,8 @@ class HostService:
         schedule=schedule_module,
         login_helper=None,
         allow_login: bool | None = None,
+        admin: object | None = None,
+        allow_admin: bool | None = None,
     ) -> None:
         self.token = token
         self.battery_reader = battery_reader
@@ -114,6 +129,12 @@ class HostService:
         self.login_helper = login_helper or login_module.Helper()
         self.allow_login = _flag("LATCH_ALLOW_LOGIN") if allow_login is None else allow_login
         self.attempts = login_module.Attempts()
+        if allow_admin is None:
+            allow_admin = _flag_off("LATCH_ALLOW_ADMIN")
+        self.allow_admin = allow_admin
+        if admin is None:
+            admin = admin_module.Queue(enabled=allow_admin)
+        self.admin = admin
 
     def authorized(self, header: str | None) -> bool:
         if not header or not header.lower().startswith(AUTH_SCHEME):
@@ -141,6 +162,8 @@ class HostService:
             "unlockEnabled": self.allow_unlock,
             "powerEnabled": self.allow_power,
             "loginSupported": self.login_supported(),
+            "adminEnabled": self.allow_admin,
+            "adminStore": getattr(self.admin, "store_seen", None),
         }
         caps = self.boreas()
         if caps is not None:
@@ -355,6 +378,60 @@ class HostService:
                     return recovered
         return self._login_result(reply)
 
+    # -- admin approval --------------------------------------------------
+
+    def _admin_blocked(self) -> tuple[int, dict] | None:
+        if not self.allow_admin:
+            return 403, {
+                "error": "admin approval is turned off on this host",
+                "code": "admin-disabled",
+            }
+        return None
+
+    def approvals(self) -> tuple[int, dict]:
+        """The requests that wait for the phone, and the live allow window."""
+        blocked = self._admin_blocked()
+        if blocked:
+            return blocked
+        return 200, self.admin.pending_state()
+
+    def approve(self, payload: dict) -> tuple[int, dict]:
+        """Allow one request once, or for five minutes."""
+        blocked = self._admin_blocked()
+        if blocked:
+            return blocked
+        try:
+            request = self.admin.allow(payload.get("id"), payload.get("minutes", 0))
+        except admin_module.AdminError as exc:
+            return self._admin_error(exc)
+        log.warning("admin request allowed (%s minutes) from the phone", payload.get("minutes", 0))
+        return 200, {"ok": True, "request": request}
+
+    def deny(self, payload: dict) -> tuple[int, dict]:
+        blocked = self._admin_blocked()
+        if blocked:
+            return blocked
+        try:
+            request = self.admin.deny(payload.get("id"))
+        except admin_module.AdminError as exc:
+            return self._admin_error(exc)
+        log.warning("admin request denied from the phone")
+        return 200, {"ok": True, "request": request}
+
+    def _admin_error(self, exc: admin_module.AdminError) -> tuple[int, dict]:
+        status = 404 if exc.code == "not-found" else 409 if exc.code == "decided" else 400
+        return status, {"error": str(exc), "code": exc.code}
+
+    def admin_request(self, payload: dict) -> tuple[int, dict]:
+        """One request from the root helper. It waits while the phone decides."""
+        if not self.allow_admin:
+            return 200, {"decision": "disabled"}
+        user = payload.get("user")
+        if not isinstance(user, str) or not user:
+            return 400, {"error": "the user is missing", "code": "invalid"}
+        reply = self.admin.submit(user, payload.get("argv"), payload.get("cwd"), bool(payload.get("store")))
+        return 200, reply
+
     def time(self) -> tuple[int, dict]:
         missing = self._no_session()
         if missing:
@@ -534,6 +611,10 @@ class LatchHandler(BaseHTTPRequestHandler):
             if self._require_auth():
                 self._send(*self.service.schedule_status())
             return
+        if path == "/approvals":
+            if self._require_auth():
+                self._send(*self.service.approvals())
+            return
         self._send(404, {"error": "not found", "code": "not_found"})
 
     def do_POST(self) -> None:
@@ -578,6 +659,25 @@ class LatchHandler(BaseHTTPRequestHandler):
                 return
             self._send(*self.service.login(payload))
             return
+        if path in ("/approvals/allow", "/approvals/deny"):
+            if not self._require_auth():
+                return
+            if len(body) > 8 * 1024:
+                self._send(413, {"error": "the body is too big", "code": "invalid"})
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                self._send(400, {"error": "the body is not JSON", "code": "invalid"})
+                return
+            if not isinstance(payload, dict):
+                self._send(400, {"error": "the body must be an object", "code": "invalid"})
+                return
+            if path == "/approvals/allow":
+                self._send(*self.service.approve(payload))
+            else:
+                self._send(*self.service.deny(payload))
+            return
         if path in ("/tuning", "/media", "/schedule", "/schedule/cancel"):
             if not self._require_auth():
                 return
@@ -609,6 +709,80 @@ def make_server(host: str, port: int, service: HostService) -> ThreadingHTTPServ
     return ThreadingHTTPServer((host, port), handler)
 
 
+class UnixHTTPServer(ThreadingHTTPServer):
+    """The same small HTTP server, on a Unix socket instead of a TCP port.
+
+    A blocking request holds one thread for up to a minute while the phone
+    decides, so this stays threaded.
+    """
+
+    address_family = socket.AF_UNIX
+
+    def server_bind(self) -> None:
+        # A socket left behind by a crash would block the bind.
+        try:
+            os.unlink(self.server_address)
+        except OSError:
+            pass
+        super().server_bind()
+        os.chmod(self.server_address, 0o600)
+
+
+class AdminHandler(LatchHandler):
+    """The listener the root helper uses: Unix socket only, root peer only."""
+
+    def log_message(self, fmt: str, *args) -> None:
+        # A Unix socket has no address, and the base class would crash on one.
+        log.info("admin helper - %s", fmt % args)
+
+    def _peer_uid(self) -> int | None:
+        try:
+            raw = self.connection.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+            )
+        except OSError:
+            return None
+        _pid, uid, _gid = struct.unpack("3i", raw)
+        return uid
+
+    def do_GET(self) -> None:  # noqa: N802 - the base class names it this way
+        self._send(404, {"error": "not found", "code": "not_found"})
+
+    def do_POST(self) -> None:  # noqa: N802 - the base class names it this way
+        if self._peer_uid() != 0:
+            self._send(403, {"error": "the admin helper must run as root", "code": "forbidden"})
+            return
+        path = self.path.split("?")[0]
+        if path != "/admin/request":
+            self._send(404, {"error": "not found", "code": "not_found"})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 64 * 1024:
+            self._send(413, {"error": "the body is too big", "code": "invalid"})
+            return
+        body = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            self._send(400, {"error": "the body is not JSON", "code": "invalid"})
+            return
+        if not isinstance(payload, dict):
+            self._send(400, {"error": "the body must be an object", "code": "invalid"})
+            return
+        self._send(*self.service.admin_request(payload))
+
+
+def make_admin_server(path: Path, service: HostService) -> UnixHTTPServer | None:
+    """Start the helper listener, or say why it is off and keep serving HTTP."""
+    handler = type("BoundAdminHandler", (AdminHandler,), {"service": service})
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return UnixHTTPServer(str(path), handler)
+    except OSError as exc:
+        log.warning("the admin helper socket is off: %s", exc)
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Latch host control daemon")
     parser.add_argument("--host", default=os.environ.get("LATCH_HOST", "127.0.0.1"))
@@ -629,13 +803,24 @@ def main(argv: list[str] | None = None) -> int:
     # A schedule made before the last restart still runs.
     schedule_module.arm()
     server = make_server(args.host, args.port, service)
+    # The root helper talks to the queue through this socket. Only root may
+    # connect, so the mode stays 0600 even inside the state folder.
+    admin_server = make_admin_server(admin_module.default_socket(), service)
+    if admin_server is not None:
+        import threading
+
+        threading.Thread(target=admin_server.serve_forever, daemon=True).start()
+        log.info("the admin helper socket is at %s", admin_server.server_address)
 
     def stop(signum, _frame):
         log.info("signal %s, shutting down", signum)
         # shutdown() must not run on the serving thread.
         import threading
 
+        service.admin.close()
         threading.Thread(target=server.shutdown, daemon=True).start()
+        if admin_server is not None:
+            threading.Thread(target=admin_server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -645,6 +830,8 @@ def main(argv: list[str] | None = None) -> int:
         server.serve_forever()
     finally:
         server.server_close()
+        if admin_server is not None:
+            admin_server.server_close()
     return 0
 
 

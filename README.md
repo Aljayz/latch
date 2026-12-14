@@ -3,8 +3,9 @@
 Latch lets your Android phone check and control your Linux Mint laptop over
 Tailscale. You can read the battery, see if the screen is locked, lock the
 screen, unlock it again, play or pause media and set the volume, and reboot or
-shut the machine down, now or at a time you pick. Every sensitive action needs
-the phone lock first.
+shut the machine down, now or at a time you pick. A `sudo` command on the
+laptop can also wait for your yes or no on the phone. Every sensitive action
+needs the phone lock first.
 
 ## How it fits together
 
@@ -38,6 +39,9 @@ Android app  --HTTPS-->  tailscale serve  -->  127.0.0.1:8765 (Python daemon)
 | `host/tuning.py`                     | Boreas mode, fan, charge and light commands     |
 | `host/login.py`                      | Talks to the login helper, counts wrong tries  |
 | `host/latch-login.py`                | Root helper: checks the password, types it     |
+| `host/admin.py`                      | Queue, five-minute window and audit log for sudo |
+| `host/latch-admin.py`                | Root helper: checks the caller, releases the password |
+| `host/latch-askpass`                 | The `SUDO_ASKPASS` client sudo runs           |
 | `host/polkit/10-latch-power.rules`   | Lets the desktop user run the power actions     |
 | `host/app.py`                        | HTTP API on `127.0.0.1:8765`                    |
 | `host/VERSION`                       | Version both the daemon and the app report      |
