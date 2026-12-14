@@ -55,9 +55,10 @@ export JAVA_HOME=${JAVA_HOME:-$HOME/.local/opt/jdk-17.0.21.1+2}
 
 # The embedded tsnet library is a large binary and is not kept in git, so
 # build it when it is missing or older than its Go code. The Gradle build needs
-# it, and a stale copy would hide a change in the Go layer.
-aar="$root/mobile/modules/latch-tailnet/android/libs/latchtailnet.aar"
-if [ ! -f "$aar" ] || [ -n "$(find "$root/mobile/modules/latch-tailnet/go" -name '*.go' -newer "$aar" -print -quit)" ]; then
+# the unpacked copy (classes.jar and jni/), not the .aar: build-tailnet-aar.sh
+# unpacks it and removes the .aar, so a test for the .aar never passes.
+tsnet_jar="$root/mobile/modules/latch-tailnet/android/libs/latchtailnet/classes.jar"
+if [ ! -f "$tsnet_jar" ] || [ -n "$(find "$root/mobile/modules/latch-tailnet/go" -name '*.go' -newer "$tsnet_jar" -print -quit)" ]; then
   printf 'The embedded tailnet library is missing or out of date. Building it now.\n'
   "$root/scripts/build-tailnet-aar.sh"
 fi
@@ -92,7 +93,29 @@ tag=""
 if [ "$channel" = "beta" ]; then
   tag="-beta"
 fi
+# The Go layer must be in the APK. Gradle drops a local jar of a library
+# module, and the app then has the calls and no Tailnet class, so every start
+# fails with NoClassDefFoundError. Fail the build instead of shipping an app
+# that cannot run.
 out="$root/Latch-v${version}${tag}-mobile.apk"
 cp android/app/build/outputs/apk/release/app-release.apk "$out"
+
+dex_tmp=$(mktemp -d)
+trap 'rm -rf "$dex_tmp"' EXIT
+unzip -q -o "$out" 'classes*.dex' -d "$dex_tmp"
+# go/Seq$RefMap is not named in the app code, so it is there only when the
+# whole jar is in the dex.
+for name in 'com/aljayz/latch/tsnet/tailnet/Tailnet' 'go/Seq$RefMap'; do
+  if ! grep -a -F -q -- "$name" "$dex_tmp"/*.dex; then
+    printf 'Error: the APK has no %s. The embedded tailnet would fail at runtime.\n' "$name" >&2
+    exit 1
+  fi
+done
+unzip -Z1 "$out" > "$dex_tmp/entries.txt"
+if ! grep -qx 'lib/arm64-v8a/libgojni.so' "$dex_tmp/entries.txt"; then
+  printf 'Error: the APK has no lib/arm64-v8a/libgojni.so.\n' >&2
+  exit 1
+fi
+
 printf '\nAPK: %s\n' "$out"
 sha256sum "$out"

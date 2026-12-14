@@ -98,6 +98,10 @@ rm -rf "$unpacked"
 mkdir -p "$unpacked"
 unzip -q -o "$out" -d "$unpacked"
 rm -f "$out"
+# Give the unpacked files the time of this build. unzip keeps the 1980
+# timestamps from the archive, so they would always look older than the Go
+# code, and build-local-apk.sh would build this library again every time.
+find "$unpacked" -exec touch {} +
 
 echo
 echo "Wrote $unpacked ($(du -sh "$unpacked" | cut -f1))"
