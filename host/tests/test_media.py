@@ -9,7 +9,7 @@ def fake_run(replies):
     """A stand-in for subprocess.run that answers by the first matching argv."""
     calls = []
 
-    def run(argv):
+    def run(argv, env=None):
         calls.append(list(argv))
         for expected, (rc, out, err) in replies.items():
             if not all(word in argv for word in expected):
@@ -81,6 +81,98 @@ def test_playback_is_read_from_playerctl(monkeypatch):
     assert state["status"] == "Playing"
     assert state["artist"] == "Nils Frahm"
     assert state["title"] == "Says"
+
+
+def test_the_position_is_read_in_whole_seconds(monkeypatch):
+    line = media.FIELD_SEP.join(
+        ["brave.instance7", "Playing", "Nils Frahm", "Says", "Spaces", "21986128", "241441000"]
+    )
+    run = fake_run({("metadata",): (0, line + "\n", "")})
+    monkeypatch.setattr(media, "_run", run)
+
+    state = media._read_playback()
+
+    assert state["position"] == 21
+    assert state["length"] == 241
+
+
+def test_a_player_without_a_length_reports_none(monkeypatch):
+    line = media.FIELD_SEP.join(["spotify", "Playing", "", "Says", "", "", ""])
+    run = fake_run({("metadata",): (0, line + "\n", "")})
+    monkeypatch.setattr(media, "_run", run)
+
+    state = media._read_playback()
+
+    assert state["position"] is None
+    assert state["length"] is None
+
+
+def test_the_cover_art_url_is_read(monkeypatch):
+    line = media.FIELD_SEP.join(
+        ["spotify", "Playing", "", "Says", "", "", "", "https://i.scdn.co/image/abc"]
+    )
+    run = fake_run({("metadata",): (0, line + "\n", "")})
+    monkeypatch.setattr(media, "_run", run)
+
+    state = media._read_playback()
+
+    assert state["art"] == "https://i.scdn.co/image/abc"
+
+
+def test_a_local_cover_art_file_is_named_local(monkeypatch, tmp_path):
+    art = tmp_path / "cover.png"
+    art.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 40)
+    line = media.FIELD_SEP.join(
+        ["brave", "Playing", "", "Video", "", "", "", f"file://{art}"]
+    )
+    run = fake_run({("metadata",): (0, line + "\n", "")})
+    monkeypatch.setattr(media, "_run", run)
+
+    state = media._read_playback()
+
+    assert state["art"] == "local"
+
+
+def test_a_missing_cover_art_file_is_no_art(monkeypatch, tmp_path):
+    line = media.FIELD_SEP.join(
+        ["brave", "Playing", "", "Video", "", "", "", f"file://{tmp_path}/gone.png"]
+    )
+    run = fake_run({("metadata",): (0, line + "\n", "")})
+    monkeypatch.setattr(media, "_run", run)
+
+    assert media._read_playback()["art"] is None
+
+
+def test_the_artwork_travels_as_a_data_uri(monkeypatch, tmp_path):
+    art = tmp_path / "cover.png"
+    art.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 40)
+    run = fake_run(
+        {
+            ("-l",): (0, "brave\n", ""),
+            ("-p", "brave", "status"): (0, "Playing\n", ""),
+            ("{{mpris:artUrl}}",): (0, f"file://{art}\n", ""),
+        }
+    )
+    monkeypatch.setattr(media, "_run", run)
+
+    image = media.artwork()
+
+    assert image.startswith("data:image/")
+    assert ";base64," in image
+
+
+def test_no_player_means_no_artwork(monkeypatch):
+    run = fake_run({("-l",): (1, "", "No players found")})
+    monkeypatch.setattr(media, "_run", run)
+
+    assert media.artwork() is None
+
+
+def test_a_file_that_is_not_a_picture_is_no_art(tmp_path):
+    junk = tmp_path / "notes.txt"
+    junk.write_text("not a picture")
+
+    assert media._image_type(junk.read_bytes()) is None
 
 
 def test_no_player_keeps_playback_available(monkeypatch):
@@ -199,6 +291,7 @@ def test_apply_sends_one_command_and_reads_back(monkeypatch):
     monkeypatch.setattr(media, "_run", run)
     monkeypatch.setattr(media, "_mixer", lambda mixer=None: "wpctl")
     monkeypatch.setattr(media, "_playback_installed", lambda playerctl=None: True)
+    monkeypatch.setattr(media, "_active_player", lambda: None)
     monkeypatch.setattr(media, "status", lambda: {"read": "back"})
 
     result = media.apply("playpause")
@@ -207,11 +300,114 @@ def test_apply_sends_one_command_and_reads_back(monkeypatch):
     assert result == {"read": "back"}
 
 
+def test_apply_names_the_active_player(monkeypatch):
+    run = fake_run({("play-pause",): (0, "", "")})
+    monkeypatch.setattr(media, "_run", run)
+    monkeypatch.setattr(media, "_mixer", lambda mixer=None: "wpctl")
+    monkeypatch.setattr(media, "_playback_installed", lambda playerctl=None: True)
+    monkeypatch.setattr(media, "_active_player", lambda: "brave.instance7")
+    monkeypatch.setattr(media, "status", lambda: {"read": "back"})
+
+    media.apply("playpause")
+
+    assert run.calls == [[media.PLAYERCTL, "-p", "brave.instance7", "play-pause"]]
+
+
+def test_the_playing_player_wins_over_a_paused_one(monkeypatch):
+    run = fake_run(
+        {
+            ("-l",): (0, "brave.instance2\nspotify\n", ""),
+            ("-p", "brave.instance2"): (0, "Paused\n", ""),
+            ("-p", "spotify"): (0, "Playing\n", ""),
+        }
+    )
+    monkeypatch.setattr(media, "_run", run)
+
+    assert media._active_player() == "spotify"
+
+
+def test_a_paused_player_is_used_when_nothing_plays(monkeypatch):
+    run = fake_run(
+        {
+            ("-l",): (0, "brave.instance2\nspotify\n", ""),
+            ("-p", "brave.instance2"): (0, "Paused\n", ""),
+            ("-p", "spotify"): (0, "Stopped\n", ""),
+        }
+    )
+    monkeypatch.setattr(media, "_run", run)
+
+    assert media._active_player() == "brave.instance2"
+
+
+def test_no_player_means_no_target(monkeypatch):
+    run = fake_run({("-l",): (1, "", "No players found")})
+    monkeypatch.setattr(media, "_run", run)
+
+    assert media._active_player() is None
+
+
+def test_next_falls_back_to_the_media_key(monkeypatch):
+    run = fake_run(
+        {
+            ("next",): (1, "", "No player could handle this command"),
+            (media.XDOTOOL,): (0, "", ""),
+        }
+    )
+    monkeypatch.setattr(media, "_run", run)
+    monkeypatch.setattr(media, "_mixer", lambda mixer=None: "wpctl")
+    monkeypatch.setattr(media, "_playback_installed", lambda playerctl=None: True)
+    monkeypatch.setattr(media, "_active_player", lambda: "brave.instance2")
+    monkeypatch.setattr(media, "status", lambda: {"read": "back"})
+
+    result = media.apply("next")
+
+    assert run.calls[-1] == [media.XDOTOOL, "key", "--clearmodifiers", "XF86AudioNext"]
+    assert result == {"read": "back"}
+
+
+def test_previous_sends_its_own_media_key(monkeypatch):
+    run = fake_run(
+        {
+            ("previous",): (1, "", "No player could handle this command"),
+            (media.XDOTOOL,): (0, "", ""),
+        }
+    )
+    monkeypatch.setattr(media, "_run", run)
+    monkeypatch.setattr(media, "_mixer", lambda mixer=None: "wpctl")
+    monkeypatch.setattr(media, "_playback_installed", lambda playerctl=None: True)
+    monkeypatch.setattr(media, "_active_player", lambda: None)
+    monkeypatch.setattr(media, "status", lambda: {"read": "back"})
+
+    media.apply("previous")
+
+    assert run.calls[-1][-1] == "XF86AudioPrev"
+
+
+def test_a_media_key_that_also_fails_is_reported_plainly(monkeypatch):
+    run = fake_run(
+        {
+            ("next",): (1, "", "No player could handle this command"),
+            (media.XDOTOOL,): (1, "", "Error: Cannot open display"),
+        }
+    )
+    monkeypatch.setattr(media, "_run", run)
+    monkeypatch.setattr(media, "_mixer", lambda mixer=None: "wpctl")
+    monkeypatch.setattr(media, "_playback_installed", lambda playerctl=None: True)
+    monkeypatch.setattr(media, "_active_player", lambda: None)
+
+    with pytest.raises(media.MediaError) as info:
+        media.apply("next")
+
+    assert "next key did not reach a player" in str(info.value)
+    assert info.value.code == "media"
+
+
 def test_apply_passes_a_failed_command_as_a_media_error(monkeypatch):
     run = fake_run({("play-pause",): (1, "", "No player is running")})
     monkeypatch.setattr(media, "_run", run)
     monkeypatch.setattr(media, "_mixer", lambda mixer=None: "wpctl")
     monkeypatch.setattr(media, "_playback_installed", lambda playerctl=None: True)
+    monkeypatch.setattr(media, "_active_player", lambda: None)
 
     with pytest.raises(media.MediaError) as info:
         media.apply("playpause")

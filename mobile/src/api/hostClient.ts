@@ -346,6 +346,16 @@ export function applyMedia(
   });
 }
 
+/**
+ * The cover art of the current track, as a data URI. A file on the laptop
+ * cannot travel as a path, so the host reads it and sends the bytes.
+ */
+export function fetchMediaArt(config: HostConfig): Promise<string> {
+  return request<{ image?: string }>(config, '/media/art', { timeoutMs: 8000 }).then(
+    (reply) => (typeof reply.image === 'string' ? reply.image : ''),
+  );
+}
+
 export function fetchSchedule(config: HostConfig): Promise<ScheduleStatus> {
   return request<ScheduleStatus>(config, '/schedule');
 }

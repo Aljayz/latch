@@ -71,7 +71,9 @@ class TailnetService : Service() {
       return builder
         .setContentTitle("Latch tailnet is on")
         .setContentText("Turn the node off in Latch → Settings.")
-        .setSmallIcon(context.applicationInfo.icon)
+        // The white padlock: a status bar icon keeps its alpha only, and a
+        // colour launcher icon becomes a white square there.
+        .setSmallIcon(R.drawable.ic_notification)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .build()

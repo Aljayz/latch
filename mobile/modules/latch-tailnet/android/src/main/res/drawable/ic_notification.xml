@@ -1,0 +1,24 @@
+<!-- The Latch padlock as the status bar icon.
+
+     Android only keeps the alpha of a small icon: every painted pixel turns
+     white, and every clear pixel stays clear. So this is a pure white shape on
+     a transparent field, and the shackle gap and the keyhole are cut out of
+     the body with evenOdd. Without the cut-outs the whole padlock flattens
+     into one white block. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+  <!-- The shackle: a ring that opens into the body. -->
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:pathData="M12,2.5A5.5,5.5 0 0 0 6.5,8v2.2h2V8a3.5,3.5 0 0 1 7,0v2.2h2V8A5.5,5.5 0 0 0 12,2.5z" />
+
+  <!-- The body, with the keyhole punched out. -->
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:fillType="evenOdd"
+      android:pathData="M7,9.8h10a2.6,2.6 0 0 1 2.6,2.6v7.4a2.6,2.6 0 0 1 -2.6,2.6H7a2.6,2.6 0 0 1 -2.6,-2.6v-7.4A2.6,2.6 0 0 1 7,9.8z M12,13a1.7,1.7 0 0 0 -1,3.1v2.3h2v-2.3A1.7,1.7 0 0 0 12,13z" />
+</vector>

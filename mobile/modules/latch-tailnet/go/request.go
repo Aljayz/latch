@@ -31,6 +31,8 @@ var allowedPaths = map[string]bool{
 	"/shutdown":        true,
 	"/tuning":          true,
 	"/media":           true,
+	// The cover art of the current track, for the notification shade.
+	"/media/art": true,
 	"/schedule":        true,
 	"/schedule/cancel": true,
 	// The sudo approval cards: read the queue, then allow or deny one.

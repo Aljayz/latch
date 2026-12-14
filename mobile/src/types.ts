@@ -127,6 +127,12 @@ export type MediaPlayback = {
   artist: string | null;
   title: string | null;
   album: string | null;
+  /** Seconds into the track, when the player reports it. */
+  position?: number | null;
+  /** The length of the track in seconds, when the player reports it. */
+  length?: number | null;
+  /** A web URL for the cover art, or "local" when the laptop holds the file. */
+  art?: string | null;
 };
 
 export type MediaVolume = {

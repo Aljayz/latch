@@ -68,6 +68,9 @@ class FakeMedia:
     def apply(self, action, value=None):
         return {"available": True, "action": action, "value": value}
 
+    def artwork(self):
+        return "data:image/png;base64,iVBORw0KGgo="
+
 
 class FakeSchedule:
     def __init__(self):
@@ -495,6 +498,33 @@ def test_media_needs_the_token_and_accepts_one_action():
 
     assert status == 200
     assert body["action"] == "playpause"
+
+
+def test_the_cover_art_comes_back_for_the_phone():
+    server, port = start(FakeScreen())
+    try:
+        assert request(port, "GET", "/media/art")[0] == 401
+        status, body = request(port, "GET", "/media/art", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200
+    assert body["image"].startswith("data:image/png;base64,")
+
+
+def test_the_cover_art_says_so_when_there_is_none():
+    media = FakeMedia()
+    media.artwork = lambda: None
+    server, port = start(FakeScreen(), media=media)
+    try:
+        status, body = request(port, "GET", "/media/art", token="s3cret")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 404
+    assert body["code"] == "media"
 
 
 def test_schedule_create_and_cancel(monkeypatch):

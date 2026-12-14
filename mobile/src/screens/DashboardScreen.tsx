@@ -39,6 +39,7 @@ import { AdminRequestCard } from '../components/AdminRequestCard';
 import { LoginSheet } from '../components/LoginSheet';
 import { windowLabel } from '../network/adminApprovalView';
 import { useApprovals } from '../network/adminApprovals';
+import { useRequestNotifications } from '../notifications/requestNotifications';
 import { MediaCard } from '../components/MediaCard';
 import { ModeChip } from '../components/ModeChip';
 import { NodeOffCard, type NodeCardMode } from '../components/NodeOffCard';
@@ -126,6 +127,9 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
   // Admin requests are read only while the host is reachable, and the phone
   // asks for its own unlock before any answer goes back.
   const approvals = useApprovals(config, tailnetUp);
+  // A request that arrives while this screen is in the background also goes to
+  // the notification shade, where Allow and Deny work without opening the app.
+  useRequestNotifications(approvals.pending, approvals.decide);
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);

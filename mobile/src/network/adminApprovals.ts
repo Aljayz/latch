@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
 
 import {
   allowApproval,
@@ -30,7 +29,8 @@ export type Approvals = {
   error: string | null;
   /** True while the phone is ending the five-minute window. */
   cancelling: boolean;
-  decide: (decision: AdminDecision, request: AdminRequest) => void;
+  /** `fromShade` means a button in the notification shade sent it. */
+  decide: (decision: AdminDecision, request: AdminRequest, fromShade?: boolean) => void;
   /** End the five-minute window now, before its time runs out. */
   cancelWindow: () => void;
 };
@@ -54,8 +54,9 @@ const RESULT_TEXT: Record<AdminDecision, string> = {
 /**
  * Poll the host for admin requests, and send the three answers back.
  *
- * It polls only while the dashboard is on screen, the app is in the foreground,
- * the tailnet is up, and this phone shows the cards.
+ * It polls while the dashboard is mounted, the tailnet is up, and this phone
+ * shows the cards. It keeps polling in the background: that is how a request
+ * reaches the notification shade while the app is away.
  */
 export function useApprovals(config: HostConfig, enabled: boolean): Approvals {
   const [state, setState] = useState(EMPTY);
@@ -114,10 +115,9 @@ export function useApprovals(config: HostConfig, enabled: boolean): Approvals {
       return;
     }
     const read = () => {
-      // A poll in the background is wasted work, and the host may be asleep.
-      if (AppState.currentState === 'active') {
-        void poll();
-      }
+      // A request lives for 60 s, so the shade needs the poll in the background
+      // too. The host is on the tailnet with this phone, so it is awake.
+      void poll();
     };
     read();
     const timer = setInterval(read, POLL_MS);
@@ -125,11 +125,13 @@ export function useApprovals(config: HostConfig, enabled: boolean): Approvals {
   }, [alertsOn, enabled, poll]);
 
   const decide = useCallback(
-    (decision: AdminDecision, request: AdminRequest) => {
+    (decision: AdminDecision, request: AdminRequest, fromShade = false) => {
       void (async () => {
         // Only an allow unlocks the phone. A deny stops the command and gives
-        // nothing away, so it takes one tap and no biometric prompt.
-        if (decision !== 'deny') {
+        // nothing away, so it takes one tap and no biometric prompt. A button
+        // in the shade has no dialog to open over another app, and the shade
+        // only shows it on an unlocked phone, so that tap is the answer.
+        if (decision !== 'deny' && !fromShade) {
           const check = await requireDeviceUnlock('Allow the admin request');
           if (!check.ok) {
             if (!check.cancelled) {

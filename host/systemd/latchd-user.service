@@ -18,6 +18,10 @@ Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
+# A browser writes its cover art to /tmp. The private /tmp hides it, so the
+# real one comes back read-only: the daemon can read the picture, and still
+# cannot write there.
+BindReadOnlyPaths=/tmp
 
 [Install]
 WantedBy=default.target

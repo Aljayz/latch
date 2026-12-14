@@ -528,6 +528,19 @@ class HostService:
         except media_module.MediaError as exc:
             return 503, {"error": str(exc), "code": exc.code}
 
+    def media_art(self) -> tuple[int, dict]:
+        """The cover art of the current track, as a data URI the phone can use."""
+        getter = getattr(self.media, "artwork", None)
+        if getter is None:
+            return 404, {"error": "this host does not read cover art", "code": "media"}
+        try:
+            image = getter()
+        except media_module.MediaError as exc:
+            return 503, {"error": str(exc), "code": exc.code}
+        if not image:
+            return 404, {"error": "there is no cover art for this track", "code": "media"}
+        return 200, {"image": image}
+
     def media_apply(self, payload: dict) -> tuple[int, dict]:
         action = payload.get("action")
         if not isinstance(action, str):
@@ -616,6 +629,10 @@ class LatchHandler(BaseHTTPRequestHandler):
         if path == "/media":
             if self._require_auth():
                 self._send(*self.service.media_status())
+            return
+        if path == "/media/art":
+            if self._require_auth():
+                self._send(*self.service.media_art())
             return
         if path == "/schedule":
             if self._require_auth():

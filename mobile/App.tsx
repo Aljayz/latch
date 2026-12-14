@@ -7,11 +7,15 @@ import { ActivityIndicator, AppState, BackHandler, Platform, Text, View } from '
 import type { AppStateStatus } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
-import { fetchHealth } from './src/api/hostClient';
+import { applyMedia, fetchHealth } from './src/api/hostClient';
 import { BottomNav } from './src/components/BottomNav';
 import type { NavTarget } from './src/components/BottomNav';
 import { LockGate } from './src/components/LockGate';
 import { UpdatePrompt } from './src/components/UpdatePrompt';
+import {
+  publishMediaStatus,
+  useMediaNotification,
+} from './src/notifications/mediaNotification';
 import { useCloseLoginSheetOnConnect } from './src/network/tailnetLogin';
 import { isTailnetAvailable, needsSignIn, useNodeStatus } from './src/network/tailnetNode';
 import type { TailnetPeer } from './src/network/tailnetNode';
@@ -63,6 +67,23 @@ export default function App() {
   const [boreas, setBoreas] = useState<BoreasCapability | null>(null);
   // The machine picked on the host list, before its token is typed.
   const [pickedHost, setPickedHost] = useState('');
+
+  // The notification shade keeps the player after the card leaves the screen,
+  // so its buttons send the command from here, where the host config lives.
+  const configRef = useRef(config);
+  configRef.current = config;
+  useMediaNotification(
+    config,
+    useCallback((action) => {
+      const host = configRef.current;
+      if (!host) {
+        return;
+      }
+      applyMedia(host, action)
+        .then(publishMediaStatus)
+        .catch(() => undefined);
+    }, []),
+  );
 
   const paired = Boolean(config);
   const rootRoute: Route = paired ? 'dashboard' : 'hosts';

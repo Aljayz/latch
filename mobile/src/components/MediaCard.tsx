@@ -1,23 +1,15 @@
-import { Ionicons } from '@expo/vector-icons';
-import {
-  Pause,
-  Play,
-  SkipBack,
-  SkipForward,
-  Volume1,
-  Volume2,
-  VolumeX,
-} from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { Pause, Play, SkipBack, SkipForward } from 'lucide-react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 
 import { applyMedia, describeError, fetchMedia } from '../api/hostClient';
-import { playbackLabel, stepVolume, trackArtist, trackTitle } from '../media/format';
+import { playbackLabel, trackArtist, trackTitle } from '../media/format';
+import { publishMediaStatus } from '../notifications/mediaNotification';
 import type { HostConfig, MediaAction, MediaStatus } from '../types';
 import { Card } from './Card';
+import { VolumePill } from './VolumePill';
 
 const POLL_MS = 10_000;
-const VOLUME_STEP = 5;
 
 type Props = {
   config: HostConfig;
@@ -26,14 +18,28 @@ type Props = {
 /**
  * The player and the output volume on the laptop. A tap sends one fixed
  * command and the host reads the new state back, so the card never guesses.
+ *
+ * The volume bar talks to the host while the finger moves, at most once every
+ * 120 ms, and it always sends the last value when the finger lifts.
  */
 export function MediaCard({ config }: Props) {
   const [status, setStatus] = useState<MediaStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [muteBusy, setMuteBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  // A drag owns the volume, so a poll must not pull the bar back under it.
+  const dragging = useRef(false);
+  const queued = useRef<number | null>(null);
+  const sending = useRef(false);
+  // The level to come back to after a mute.
+  const restore = useRef(50);
 
   useEffect(() => {
     let active = true;
     const read = () => {
+      if (dragging.current) {
+        return;
+      }
       fetchMedia(config)
         .then((next) => {
           if (active) {
@@ -51,21 +57,99 @@ export function MediaCard({ config }: Props) {
   }, [config]);
 
   const run = useCallback(
-    async (key: string, action: MediaAction, value?: string | number | boolean) => {
+    async (
+      key: string,
+      action: MediaAction,
+      value?: string | number | boolean,
+      quiet = false,
+    ) => {
       if (busy) {
         return;
       }
       setBusy(key);
       try {
         setStatus(await applyMedia(config, action, value));
+        setNote(null);
       } catch (err) {
-        Alert.alert('Could not send it', describeError(err));
+        const message = describeError(err);
+        if (quiet) {
+          // A button in the shade cannot open a dialog over another app.
+          setNote(message);
+        } else {
+          Alert.alert('Could not send it', message);
+        }
       } finally {
         setBusy(null);
       }
     },
     [busy, config],
   );
+
+  const flushVolume = useCallback(async () => {
+    if (sending.current) {
+      return;
+    }
+    sending.current = true;
+    let next: MediaStatus | null = null;
+    let failure: string | null = null;
+    try {
+      while (queued.current !== null) {
+        const value = queued.current;
+        queued.current = null;
+        try {
+          next = await applyMedia(config, 'volume', value);
+        } catch (err) {
+          failure = describeError(err);
+        }
+      }
+    } finally {
+      sending.current = false;
+    }
+    if (next) {
+      setStatus(next);
+      setNote(null);
+    } else if (failure) {
+      setNote(failure);
+    }
+  }, [config]);
+
+  const setVolume = useCallback(
+    (value: number) => {
+      queued.current = value;
+      void flushVolume();
+    },
+    [flushVolume],
+  );
+
+  const toggleMute = useCallback(async () => {
+    if (!status || muteBusy) {
+      return;
+    }
+    const volume = status.volume;
+    setMuteBusy(true);
+    try {
+      if (volume.muted) {
+        // Unmute, then put the level back where the person left it.
+        await applyMedia(config, 'mute', false);
+        setStatus(await applyMedia(config, 'volume', restore.current));
+      } else {
+        if ((volume.level ?? 0) > 0) {
+          restore.current = volume.level as number;
+        }
+        setStatus(await applyMedia(config, 'mute', true));
+      }
+      setNote(null);
+    } catch (err) {
+      setNote(describeError(err));
+    } finally {
+      setMuteBusy(false);
+    }
+  }, [config, muteBusy, status]);
+
+  // The shade shows this player, and its buttons reach the host from the app.
+  useEffect(() => {
+    publishMediaStatus(status);
+  }, [status]);
 
   if (!status || !status.supported || !status.available) {
     return null;
@@ -141,46 +225,26 @@ export function MediaCard({ config }: Props) {
       )}
 
       {status.capabilities.volume ? (
-        <View className="mt-4 flex-row items-center border-t border-ink-700 pt-4">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={muted ? 'Unmute the laptop' : 'Mute the laptop'}
-            onPress={() => run('mute', 'mute', !muted)}
-            disabled={busy !== null}
-            className="h-10 w-10 items-center justify-center rounded-xl bg-ink-800"
-          >
-            {muted ? (
-              <VolumeX size={18} color="#F2C14E" />
-            ) : level >= 50 ? (
-              <Volume2 size={18} color="#59E0B0" />
-            ) : (
-              <Volume1 size={18} color="#59E0B0" />
-            )}
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Lower the volume"
-            onPress={() => run('down', 'volume', stepVolume(level, -VOLUME_STEP))}
-            disabled={busy !== null || muted}
-            className="ml-3 h-10 w-10 items-center justify-center rounded-xl border border-ink-700"
-          >
-            <Ionicons name="remove" size={18} color="#C3CBD8" />
-          </Pressable>
-
-          <Text className="mx-3 min-w-[44px] text-center font-mono text-base text-fog-100">
-            {level}%
-          </Text>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Raise the volume"
-            onPress={() => run('up', 'volume', stepVolume(level, VOLUME_STEP))}
-            disabled={busy !== null || muted}
-            className="h-10 w-10 items-center justify-center rounded-xl border border-ink-700"
-          >
-            <Ionicons name="add" size={18} color="#C3CBD8" />
-          </Pressable>
+        <View className="mt-4 border-t border-ink-700 pt-4">
+          <View className="mb-2 flex-row items-center justify-between">
+            <Text className="text-[11px] uppercase tracking-[2px] text-fog-500">Volume</Text>
+            <Text className="text-xs text-fog-500">{muted ? 'Muted' : 'Drag to set'}</Text>
+          </View>
+          <VolumePill
+            level={level}
+            muted={muted}
+            disabled={muteBusy}
+            onVolume={setVolume}
+            onToggleMute={() => void toggleMute()}
+            onDraggingChange={(on) => {
+              dragging.current = on;
+            }}
+          />
+          {note ? (
+            <Text accessibilityLiveRegion="polite" className="mt-2 text-xs text-rose-400">
+              {note}
+            </Text>
+          ) : null}
         </View>
       ) : null}
     </Card>

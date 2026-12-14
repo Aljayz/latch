@@ -54,6 +54,12 @@ func TestBuildRequestAcceptsTheAdminPaths(t *testing.T) {
 	}
 }
 
+func TestBuildRequestAcceptsTheMediaArtPath(t *testing.T) {
+	if _, err := buildRequest("GET", "https://mint.tailnet.ts.net/media/art", "", ""); err != nil {
+		t.Fatalf("buildRequest(/media/art): %v", err)
+	}
+}
+
 func TestBuildRequestAcceptsTheLoginPaths(t *testing.T) {
 	paths := []string{
 		"/login",
