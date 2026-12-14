@@ -221,9 +221,13 @@ export default function App() {
     push('token');
   }, [push]);
 
+  // Screenshots are allowed for now, so the app can be checked on a real
+  // phone. Set this to true to block them again.
+  const BLOCK_SCREENSHOTS = false;
+
   // Block screenshots and hide the app in the Android recents preview.
   useEffect(() => {
-    if (Platform.OS !== 'android') {
+    if (Platform.OS !== 'android' || !BLOCK_SCREENSHOTS) {
       return;
     }
     ScreenCapture.preventScreenCaptureAsync().catch(() => undefined);
