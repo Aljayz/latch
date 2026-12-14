@@ -1,11 +1,19 @@
 import { ArrowLeft, ChevronRight, Laptop, RefreshCw } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
+import { describeError } from '../api/hostClient';
 import { ActionButton } from '../components/ActionButton';
 import { NodeOffCard } from '../components/NodeOffCard';
-import { isTailnetAvailable, listPeers, useNodeStatus } from '../network/tailnetNode';
+import {
+  isTailnetAvailable,
+  listPeers,
+  needsSignIn,
+  startNode,
+  useNodeStatus,
+} from '../network/tailnetNode';
 import type { TailnetPeer } from '../network/tailnetNode';
+import { nodePhase } from '../network/tailnetToggle';
 import { isNodeOff } from '../network/tailnetView';
 
 const PEER_POLL_MS = 5000;
@@ -20,14 +28,37 @@ type Props = {
 /** The machines in the tailnet. The person taps the laptop, then types a token. */
 export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
   const [peers, setPeers] = useState<TailnetPeer[]>([]);
-  const [node] = useNodeStatus(3000);
+  const [node, refreshNode] = useNodeStatus(3000);
   // The person turned the node off on purpose. No host call can work, and the
   // card turns it back on with the saved sign-in.
   const off = isTailnetAvailable() && isNodeOff(node);
+  // The tap, held until the node connects, so the card shows the start at once.
+  const [starting, setStarting] = useState(false);
+  const [nodeError, setNodeError] = useState<string | null>(null);
+  const phase = nodePhase(node, starting ? 'start' : null);
   const [tick, setTick] = useState(0);
 
+  const turnOn = useCallback(async () => {
+    setNodeError(null);
+    setStarting(true);
+    try {
+      await startNode();
+      refreshNode();
+    } catch (err) {
+      setStarting(false);
+      setNodeError(describeError(err));
+    }
+  }, [refreshNode]);
+
+  // Drop the tap state when the node answers, so the list polls again.
   useEffect(() => {
-    if (off) {
+    if (starting && (node.state === 'connected' || needsSignIn(node))) {
+      setStarting(false);
+    }
+  }, [node, starting]);
+
+  useEffect(() => {
+    if (off || starting) {
       setPeers([]);
       return;
     }
@@ -46,7 +77,7 @@ export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
     read();
     const timer = setInterval(read, PEER_POLL_MS);
     return () => clearInterval(timer);
-  }, [tick, off]);
+  }, [tick, off, starting]);
 
   const connected = node.state === 'connected';
 
@@ -72,8 +103,12 @@ export function HostPickerScreen({ onPick, onManual, onBack }: Props) {
         These are the machines in your tailnet. Tap the Mint laptop that runs the Latch host.
       </Text>
 
-      {off ? (
-        <NodeOffCard />
+      {off || starting ? (
+        <NodeOffCard
+          mode={starting ? (phase === 'starting' ? 'starting' : 'off') : 'off'}
+          error={nodeError}
+          onTurnOn={() => void turnOn()}
+        />
       ) : peers.length === 0 ? (
         <View className="mt-8 rounded-2xl border border-ink-700 bg-ink-900 p-5">
           <View className="flex-row items-center">

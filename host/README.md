@@ -23,6 +23,9 @@ Python 3 and the standard library, nothing else. The daemon binds
 | POST   | `/schedule` | bearer | Queues one, JSON body `action` and `minutes` |
 | POST   | `/schedule/cancel` | bearer | Cancels one by `id`, or all when no id |
 | POST   | `/login` | bearer | Logs in at the greeter with the password |
+| GET    | `/approvals` | bearer | Sudo requests that wait for the phone, and the live window |
+| POST   | `/approvals/allow` | bearer | Allows one by `id`, JSON `minutes` 0 or 5 |
+| POST   | `/approvals/deny` | bearer | Denies one by `id` |
 
 ## Login from the phone
 
@@ -40,6 +43,61 @@ after the phone lock.
 It refuses to type unless `loginctl` shows no active session, so it cannot send
 keys into a desktop someone is using. A wrong password is typed once, then the
 field is cleared.
+
+## Admin approval for sudo
+
+A `sudo` command with no terminal runs the program in `SUDO_ASKPASS` to read
+the password. Latch puts its own program there, so the command waits for an
+answer on the phone instead of a password prompt on the laptop.
+
+Three parts:
+
+1. `latch-askpass` (`/usr/local/bin/latch-askpass`) is a thin client. It runs
+   as the caller, holds no secret, and prints the password only when the phone
+   allowed the request.
+2. `latch-admin.py` is a root helper, started by `latch-admin.socket` once per
+   request. It checks that the caller is that askpass program, that its parent
+   is `sudo`, and it reads the command from `/proc/<sudo pid>/cmdline` and
+   `cwd`. The phone sees what sudo will run, not what a caller claims.
+3. The daemon keeps the queue, the five-minute window and the audit log.
+   `/approvals` lists the live requests; the app polls it every 3 s while the
+dashboard is open.
+
+The password lives in a `systemd-creds` store that only root can decrypt:
+
+```bash
+read -rsp 'sudo password: ' PW; printf '%s' "$PW" | sudo systemd-creds encrypt \
+  --name=latch-admin - /etc/credstore/latch-admin.cred; unset PW
+```
+
+`/etc/sudoers.d/latch-admin` holds two lines, mode 0440, so sudo asks every time
+and Latch owns the window:
+
+```
+Defaults timestamp_timeout=0
+Defaults passwd_tries=1
+```
+
+Install the files and turn the feature on:
+
+```bash
+sudo install -D -m 0755 latch-askpass /usr/local/bin/latch-askpass
+sudo install -D -m 0755 latch-admin.py /usr/lib/latch/host/latch-admin.py
+sudo cp systemd/latch-admin.socket systemd/latch-admin@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now latch-admin.socket
+```
+
+Then set `LATCH_ALLOW_ADMIN=1` in `~/.config/host-control/env` and restart
+`latchd`. Unlike the other switches, it stays off until you do that.
+
+Every event goes to `${LATCH_STATE_DIR:-~/.local/state/latchd}/admin-audit.jsonl`,
+mode 0600, one JSON line per event. Each line carries `seq` and the hash of the
+line before it, so a removed line shows up. `admin.verify()` checks the chain.
+
+A deny, a timeout of 60 s, a missing daemon or a flag of 0 all leave sudo with
+`no password was provided`, and the command does not run. The helper socket is
+`${LATCH_STATE_DIR}/admin.sock`, mode 0600, and it answers only a peer uid of 0.
 
 ## Media and volume
 
@@ -130,6 +188,9 @@ by its socket once per request:
 sudo install -D -m 0755 latch-login.py /usr/lib/latch/host/latch-login.py
 sudo cp systemd/latchd.service /etc/systemd/system/
 sudo cp systemd/latch-login.socket systemd/latch-login@.service \
+  /etc/systemd/system/
+# Admin approval adds the two units below. See the section on sudo requests.
+sudo cp systemd/latch-admin.socket systemd/latch-admin@.service \
   /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now latchd.service latch-login.socket

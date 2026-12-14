@@ -1,0 +1,23 @@
+[Unit]
+Description=Latch admin helper (one sudo request)
+After=latchd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/latch/host/latch-admin.py
+StandardInput=socket
+StandardOutput=socket
+# Root, because only root may decrypt the stored password.
+User=root
+Group=root
+Environment=LATCH_ADMIN_USER=aljayz
+# The daemon runs as the desktop user, so its socket is under that home.
+Environment=LATCH_ADMIN_DAEMON_SOCKET=/home/aljayz/.local/state/latchd/admin.sock
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# stderr inherits the connection socket by default, and a log line glued to the
+# JSON reply would make the answer unreadable. Keep it in the journal.
+StandardError=journal
+RestrictAddressFamilies=AF_UNIX

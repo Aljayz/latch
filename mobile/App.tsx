@@ -21,6 +21,13 @@ import { SettingsScreen } from './src/screens/SettingsScreen';
 import { TailnetSignInScreen } from './src/screens/TailnetSignInScreen';
 import { TokenScreen } from './src/screens/TokenScreen';
 import { TuningScreen } from './src/screens/TuningScreen';
+import {
+  BACKGROUND_LOCK_MS,
+  lockAfterBackground,
+  resolveLockOn,
+  shouldGate,
+} from './src/security/lockView';
+import { loadAppLock } from './src/storage/appLock';
 import { loadHostConfig } from './src/storage/credentials';
 import { loadPhoneKey } from './src/storage/phoneKey';
 import type { BoreasCapability, HostConfig } from './src/types';
@@ -39,12 +46,6 @@ function hostOf(baseUrl: string): string {
     .toLowerCase();
 }
 
-/**
- * Keep the session for a short trip to another app. A longer trip locks the app.
- * A system prompt can also flip AppState, but it returns in far less than a minute.
- */
-const BACKGROUND_LOCK_MS = 60_000;
-
 export default function App() {
   const [config, setConfig] = useState<HostConfig | null>(null);
   // The screens stack, so the system Back button pops one screen at a time.
@@ -52,9 +53,11 @@ export default function App() {
   // the dashboard. Settings is only ever pushed, never a root.
   const [routes, setRoutes] = useState<Route[]>([]);
   const [ready, setReady] = useState(false);
-  // The lock gate belongs to a saved phone login. A phone that never saved one
-  // was never set up, so it stays unlocked and gets no system prompt.
+  // The app lock is its own setting. A phone that never chose one keeps the
+  // lock it had before the setting existed: the one a saved login brought.
+  const [lockPref, setLockPref] = useState<boolean | null>(null);
   const [hasPhoneLogin, setHasPhoneLogin] = useState(false);
+  const lockOn = resolveLockOn(lockPref, hasPhoneLogin);
   const [unlocked, setUnlocked] = useState(false);
   // The host names its own tuning capability. Null means it has not said yet.
   const [boreas, setBoreas] = useState<BoreasCapability | null>(null);
@@ -96,13 +99,13 @@ export default function App() {
   unlockedRef.current = unlocked;
   const gateRef = useRef(tailnetReady);
   gateRef.current = tailnetReady;
-  const phoneLoginRef = useRef(hasPhoneLogin);
-  phoneLoginRef.current = hasPhoneLogin;
+  const lockOnRef = useRef(lockOn);
+  lockOnRef.current = lockOn;
 
   // One look at GitHub a day, and only once the app is open, past the lock
   // gate and past the tailnet gate.
   const update = useUpdateCheck({
-    enabled: ready && (unlocked || !hasPhoneLogin) && tailnetReady,
+    enabled: ready && unlocked && tailnetReady,
   });
 
   // Always start at the machine list: pick the host, then type its token. The
@@ -121,29 +124,33 @@ export default function App() {
           setReady(true);
         }
       });
-    loadPhoneKey()
-      .then((key) => {
+    Promise.all([loadPhoneKey(), loadAppLock()])
+      .then(([key, pref]) => {
         if (!active) {
           return;
         }
         setHasPhoneLogin(key !== null);
-        // No saved login means no lock gate: the phone prompt would be noise.
-        setUnlocked(key === null);
+        setLockPref(pref);
+        // A saved choice wins. Without one, the lock follows the saved login,
+        // which is the lock this phone had before the setting existed.
+        setUnlocked(!resolveLockOn(pref, key !== null));
       })
       .catch(() => {
-        if (active) {
-          setUnlocked(true);
-        }
+        // A broken read must not open a locked app. Leave the app closed.
       });
     return () => {
       active = false;
     };
   }, []);
 
-  /** Re-read the saved phone login, after a login or a resume. */
-  const readPhoneLogin = useCallback(() => {
-    loadPhoneKey()
-      .then((key) => setHasPhoneLogin(key !== null))
+  /** Re-read the app lock choice and the saved login, after a change or a resume. */
+  const readLockState = useCallback(() => {
+    Promise.all([loadPhoneKey(), loadAppLock()])
+      .then(([key, pref]) => {
+        setHasPhoneLogin(key !== null);
+        // A phone that never chose keeps the choice this session already has.
+        setLockPref((current) => pref ?? current);
+      })
       .catch(() => undefined);
   }, []);
 
@@ -240,8 +247,8 @@ export default function App() {
       if (next === 'background') {
         backgroundAt.current = Date.now();
         clearLockTimer();
-        // No saved phone login: nothing to lock, and no prompt to raise.
-        if (!phoneLoginRef.current) {
+        // App lock off: nothing to lock, and no prompt to raise.
+        if (!lockOnRef.current) {
           return;
         }
         // A JS timer can pause in the background, so the resume check below also runs.
@@ -253,9 +260,9 @@ export default function App() {
         const away = backgroundAt.current ? Date.now() - backgroundAt.current : 0;
         backgroundAt.current = null;
         clearLockTimer();
-        // A login may have been saved while the app was away.
-        readPhoneLogin();
-        if (away >= BACKGROUND_LOCK_MS && phoneLoginRef.current) {
+        // The choice may have changed while the app was away.
+        readLockState();
+        if (lockAfterBackground(away) && lockOnRef.current) {
           setUnlocked(false);
         }
       }
@@ -265,7 +272,7 @@ export default function App() {
       clearLockTimer();
       subscription.remove();
     };
-  }, [readPhoneLogin]);
+  }, [readLockState]);
 
   // Ask the handshake for the Boreas state. The tab stays hidden until the
   // host says its hardware and install can take a tuning command.
@@ -311,7 +318,7 @@ export default function App() {
         </View>
       );
     }
-    if (!unlocked && hasPhoneLogin) {
+    if (shouldGate(lockOn, unlocked, ready)) {
       return <LockGate onUnlocked={() => setUnlocked(true)} />;
     }
     if (!tailnetReady) {
@@ -359,7 +366,8 @@ export default function App() {
             setRoutes([]);
             setBoreas(null);
           }}
-          onPhoneLoginChange={readPhoneLogin}
+          onPhoneLoginChange={readLockState}
+          onAppLockChange={readLockState}
           onCancel={paired ? pop : undefined}
           onUnpaired={() => {
             setConfig(null);
@@ -383,7 +391,7 @@ export default function App() {
           <DashboardScreen
             config={config}
             onOpenSettings={() => push('settings')}
-            onPhoneLoginChange={readPhoneLogin}
+            onPhoneLoginChange={readLockState}
           />
         )}
         <BottomNav
@@ -397,7 +405,7 @@ export default function App() {
 
   const needsBottomEdge =
     !ready ||
-    (!unlocked && hasPhoneLogin) ||
+    shouldGate(lockOn, unlocked, ready) ||
     !tailnetReady ||
     !config ||
     // Settings pads itself, so it keeps the real bottom inset for its sheets.

@@ -18,6 +18,7 @@ import {
   RefreshControl,
   ScrollView,
   Text,
+  Vibration,
   View,
 } from 'react-native';
 
@@ -34,14 +35,25 @@ import { ActionButton } from '../components/ActionButton';
 import { BatteryGauge } from '../components/BatteryGauge';
 import { Card } from '../components/Card';
 import { ConnectionPill } from '../components/ConnectionPill';
+import { AdminRequestCard } from '../components/AdminRequestCard';
 import { LoginSheet } from '../components/LoginSheet';
+import { windowLabel } from '../network/adminApprovalView';
+import { useApprovals } from '../network/adminApprovals';
 import { MediaCard } from '../components/MediaCard';
 import { ModeChip } from '../components/ModeChip';
-import { NodeOffCard } from '../components/NodeOffCard';
+import { NodeOffCard, type NodeCardMode } from '../components/NodeOffCard';
 import { ScheduleCard } from '../components/ScheduleCard';
 import { StatCell } from '../components/StatCell';
+import { TailnetSwitch } from '../components/TailnetSwitch';
 import { useTailnetStatus } from '../network/tailnetStatus';
-import { isTailnetAvailable, useNodeStatus } from '../network/tailnetNode';
+import {
+  isTailnetAvailable,
+  needsSignIn,
+  startNode,
+  stopNode,
+  useNodeStatus,
+} from '../network/tailnetNode';
+import { nodePhase, pillLabel, runToggle, toggleAction, type NodePending } from '../network/tailnetToggle';
 import { isNodeOff } from '../network/tailnetView';
 import { requireDeviceUnlock } from '../security/deviceAuth';
 import type { HostConfig, HostStatus } from '../types';
@@ -49,6 +61,17 @@ import type { HostConfig, HostStatus } from '../types';
 const REFRESH_MS = 30_000;
 const REBOOT_GRACE_MS = 90_000;
 const REBOOT_RETRY_MS = 45_000;
+/** A start or a stop that never settles must not hold the screen for good. */
+const NODE_PENDING_MS = 90_000;
+
+/** A short vibration, so the tap feels tactile. expo-haptics is not installed. */
+function tapFeedback() {
+  try {
+    Vibration.vibrate(10);
+  } catch {
+    // A phone with no motor simply stays still.
+  }
+}
 
 type PowerAction = 'reboot' | 'shutdown';
 type PendingPower = { action: PowerAction; at: number };
@@ -86,13 +109,23 @@ type Props = {
 export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: Props) {
   const tailnet = useTailnetStatus(config);
   // The node is separate from the host: it can be off while a host is saved.
-  const [node] = useNodeStatus(5000);
+  const [node, refreshNode] = useNodeStatus(5000);
+  const nodeAvailable = isTailnetAvailable();
+  // The node action the person tapped, held until the node reaches it. The
+  // screen answers on the first frame, not on the next status poll.
+  const [pending, setPending] = useState<NodePending>(null);
+  const [nodeError, setNodeError] = useState<string | null>(null);
+  const phase = nodeAvailable ? nodePhase(node, pending) : 'connected';
+  const nodeBusy = pending !== null;
   // The person turned the node off on purpose. A host call can only fail, so
   // the screen shows the turn-on card instead and stops polling.
-  const nodeOff = isTailnetAvailable() && isNodeOff(node);
+  const nodeOff = nodeAvailable && isNodeOff(node);
   // A node that is starting is not connected yet either. A host call then can
   // only fail, so the screen waits one poll instead of showing an error.
   const tailnetUp = !isTailnetAvailable() || node.state === 'connected';
+  // Admin requests are read only while the host is reachable, and the phone
+  // asks for its own unlock before any answer goes back.
+  const approvals = useApprovals(config, tailnetUp);
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -155,6 +188,65 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
     const id = setTimeout(refresh, REBOOT_RETRY_MS);
     return () => clearTimeout(id);
   }, [power, refresh]);
+
+  // Hold the tap state until the node shows what the person asked for, so the
+  // card never snaps back to "Turn tailnet on" in the middle of a connection.
+  useEffect(() => {
+    if (pending === 'start' && (node.state === 'connected' || needsSignIn(node))) {
+      setPending(null);
+    }
+    if (pending === 'stop' && isNodeOff(node)) {
+      setPending(null);
+    }
+  }, [node, pending]);
+
+  useEffect(() => {
+    if (!pending) {
+      return;
+    }
+    const id = setTimeout(() => setPending(null), NODE_PENDING_MS);
+    return () => clearTimeout(id);
+  }, [pending]);
+
+  const startNodeNow = useCallback(async () => {
+    setNodeError(null);
+    setPending('start');
+    try {
+      await startNode();
+      refreshNode();
+    } catch (err) {
+      setPending(null);
+      setNodeError(describeError(err));
+    }
+  }, [refreshNode]);
+
+  const stopNodeNow = useCallback(async () => {
+    setNodeError(null);
+    setPending('stop');
+    try {
+      await stopNode();
+      refreshNode();
+    } catch (err) {
+      setPending(null);
+      setNodeError(describeError(err));
+    }
+  }, [refreshNode]);
+
+  // One tap on the header pill or on the card. runToggle ignores the tap while
+  // a start or a stop runs, so a double tap cannot queue a second call.
+  const toggleNode = useCallback(() => {
+    if (toggleAction(phase) === null) {
+      return;
+    }
+    tapFeedback();
+    void runToggle(phase, { start: startNodeNow, stop: stopNodeNow });
+  }, [phase, startNodeNow, stopNodeNow]);
+
+  // The switch sits on the right the moment a start begins, so the tap shows
+  // at once. It goes back to the left as soon as a stop begins.
+  const switchOn = phase === 'connected' || phase === 'starting';
+  const switchBusy = phase === 'starting' || phase === 'stopping';
+  const switchLocked = toggleAction(phase) === null;
 
   const doLock = useCallback(async () => {
     setLocking(true);
@@ -329,31 +421,50 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
         ? `Idle for ${formatDuration(screen.secondsActive)}`
         : `${screen?.sessionType === 'x11' ? 'X11' : (screen?.sessionType ?? '')} Cinnamon desktop`;
 
-  // The node is off: one card, one button, and no host calls. A saved sign-in
-  // makes the start instant, and the screen returns to the dashboard by itself
-  // once the node connects.
-  if (nodeOff) {
+  // The node is off, starting or stopping: one card and no host calls. A saved
+  // sign-in makes the start quick, and the screen returns to the dashboard by
+  // itself once the node connects.
+  if (nodeOff || nodeBusy) {
+    const cardMode: NodeCardMode =
+      phase === 'starting' ? 'starting' : phase === 'stopping' ? 'stopping' : 'off';
     return (
       <ScrollView
         className="flex-1 bg-ink-950"
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40 }}
       >
         <View className="flex-row items-start justify-between">
-          <View>
+          <View className="flex-1 pr-3">
             <Text className="text-[11px] uppercase tracking-[4px] text-fog-500">Latch</Text>
             <Text className="mt-1 text-2xl font-semibold text-fog-100">{config.label}</Text>
+            <Text className="mt-1 text-xs text-fog-500">Tailnet {pillLabel(phase).toLowerCase()}</Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Open settings"
-            onPress={onOpenSettings}
-            className="rounded-2xl border border-ink-700 bg-ink-900 p-3"
-          >
-            <Settings size={20} color="#C3CBD8" />
-          </Pressable>
+          <View className="flex-row items-center">
+            {nodeAvailable ? (
+              <TailnetSwitch
+                value={switchOn}
+                busy={switchBusy}
+                disabled={switchLocked}
+                onPress={toggleNode}
+                accessibilityHint="Turns the embedded tailnet on or off"
+              />
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open settings"
+              onPress={onOpenSettings}
+              className="ml-2 rounded-2xl border border-ink-700 bg-ink-900 p-3"
+            >
+              <Settings size={20} color="#C3CBD8" />
+            </Pressable>
+          </View>
         </View>
 
-        <NodeOffCard hostLabel={config.label} />
+        <NodeOffCard
+          hostLabel={config.label}
+          mode={cardMode}
+          error={nodeError}
+          onTurnOn={toggleNode}
+        />
       </ScrollView>
     );
   }
@@ -371,15 +482,32 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
           <Text className="text-[11px] uppercase tracking-[4px] text-fog-500">Latch</Text>
           <Text className="mt-1 text-2xl font-semibold text-fog-100">{config.label}</Text>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open settings"
-          onPress={onOpenSettings}
-          className="rounded-2xl border border-ink-700 bg-ink-900 p-3"
-        >
-          <Settings size={20} color="#C3CBD8" />
-        </Pressable>
+        <View className="flex-row items-center">
+          {nodeAvailable ? (
+            <TailnetSwitch
+              value={switchOn}
+              busy={switchBusy}
+              disabled={switchLocked}
+              onPress={toggleNode}
+              accessibilityHint="Turns the embedded tailnet on or off"
+            />
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+            onPress={onOpenSettings}
+            className="ml-2 rounded-2xl border border-ink-700 bg-ink-900 p-3"
+          >
+            <Settings size={20} color="#C3CBD8" />
+          </Pressable>
+        </View>
       </View>
+
+      {nodeError ? (
+        <Text accessibilityLiveRegion="polite" className="mt-4 text-sm text-rose-400">
+          {nodeError}
+        </Text>
+      ) : null}
 
       <View className="mt-4 flex-row flex-wrap items-center">
         <ConnectionPill state={tailnet.state} />
@@ -437,6 +565,30 @@ export function DashboardScreen({ config, onOpenSettings, onPhoneLoginChange }: 
           <StatCell label="Session" value={(screen?.sessionType ?? '—').toUpperCase()} hint="logind" />
         </View>
       </Card>
+
+      {approvals.pending.map((item) => (
+        <AdminRequestCard
+          key={item.id}
+          request={item}
+          busy={approvals.busy}
+          onDecide={(decision) => approvals.decide(decision, item)}
+        />
+      ))}
+      {approvals.result ? (
+        <Text accessibilityLiveRegion="polite" className="mt-3 text-center text-sm text-mint-300">
+          {approvals.result}
+        </Text>
+      ) : null}
+      {approvals.error ? (
+        <Text accessibilityLiveRegion="polite" className="mt-3 text-sm text-rose-400">
+          {approvals.error}
+        </Text>
+      ) : null}
+      {approvals.windowSeconds ? (
+        <Text className="mt-3 text-xs text-fog-500">
+          {windowLabel(approvals.windowSeconds)}
+        </Text>
+      ) : null}
 
       <Card className="mt-4">
         <View className="flex-row items-center justify-between">
